@@ -195,7 +195,7 @@
   function wantAutoThumb() {
     return A.kind === 'html' && (LV[state.level] || 0) >= LV.edit && state.follow && state.shown === state.head &&
       !phone.matches && document.visibilityState === 'visible' &&
-      (thumb.img ? thumb.auto > 0 && thumb.auto < state.shown : !thumb.y);
+      (!thumb.img || thumb.auto > 0 && thumb.auto < state.shown);
   }
   frame.addEventListener('load', function () {
     var n = state.shown;

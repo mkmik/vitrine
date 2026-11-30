@@ -767,6 +767,7 @@ type Folder struct {
 
 type FolderThumb struct {
 	ID       string `json:"id"`
+	Kind     string `json:"kind"`
 	ThumbY   int    `json:"thumb_y,omitempty"`
 	ThumbImg int64  `json:"thumb_img,omitempty"`
 }
@@ -865,7 +866,7 @@ func (s *Store) folders(u *User) ([]Folder, error) {
 		return out, err
 	}
 	// ponytail: reads every filed artifact the user can see; fine for hundreds, a per-folder LIMIT query if folders get huge
-	rows, err = s.db.Query(`SELECT fi.folder_id, a.id, COALESCE(t.y, 0), CASE WHEN t.mime <> '' THEN t.updated_at ELSE 0 END
+	rows, err = s.db.Query(`SELECT fi.folder_id, a.id, a.kind, COALESCE(t.y, 0), CASE WHEN t.mime <> '' THEN t.updated_at ELSE 0 END
 		FROM folder_items fi JOIN artifacts a ON a.id=fi.artifact_id LEFT JOIN thumbs t ON t.artifact_id=a.id
 		WHERE fi.user_id=? AND `+accessible+` ORDER BY a.updated_at DESC`, u.ID, u.ID, "email:"+u.Email)
 	if err != nil {
@@ -875,7 +876,7 @@ func (s *Store) folders(u *User) ([]Folder, error) {
 	for rows.Next() {
 		var fid string
 		var t FolderThumb
-		if err := rows.Scan(&fid, &t.ID, &t.ThumbY, &t.ThumbImg); err != nil {
+		if err := rows.Scan(&fid, &t.ID, &t.Kind, &t.ThumbY, &t.ThumbImg); err != nil {
 			return nil, err
 		}
 		i, ok := idx[fid]
