@@ -174,3 +174,8 @@ select.quiet:hover { background-color: var(--hover); }
 }
 body.rawpage { margin: 0; height: 100vh; height: 100dvh; overflow: hidden; background: #fff; }
 body.rawpage iframe { display: block; border: 0; width: 100%; height: 100%; }
+/* a card was clicked: a bar runs along the top until the viewer replaces this page */
+body.leaving { cursor: progress; }
+body.leaving::before { content: ''; position: fixed; top: 0; left: 0; height: 3px; width: 100%; z-index: 100; background: var(--accent);
+  transform-origin: 0 0; animation: leaving 8s cubic-bezier(.1, .7, .3, 1) forwards; }
+@keyframes leaving { from { transform: scaleX(0); } to { transform: scaleX(.95); } }

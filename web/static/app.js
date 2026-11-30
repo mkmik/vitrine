@@ -2,6 +2,7 @@
   'use strict';
   var boot = JSON.parse(document.body.dataset.boot);
   var main = document.getElementById('main'), nav = document.getElementById('nav');
+  window.addEventListener('pageshow', function () { document.body.classList.remove('leaving'); }); // back from the viewer
   function el(tag, attrs, kids) {
     var e = document.createElement(tag);
     for (var k in attrs || {}) { if (k === 'text') e.textContent = attrs[k]; else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]); else e.setAttribute(k, attrs[k]); }
@@ -268,7 +269,8 @@
         if (part[0] === '«') snip.appendChild(el('mark', { text: part.slice(1, -1) })); else snip.appendChild(document.createTextNode(part));
       });
     }
-    var card = el('a', { class: 'card', href: '/a/' + it.id }, [
+    // the viewer can take a while to answer, and until then this page stays up as it was: say it's on its way
+    var card = el('a', { class: 'card', href: '/a/' + it.id, onclick: function (e) { if (plainClick(e)) document.body.classList.add('leaving'); } }, [
       el('div', { class: 'thumb' }, [el('div', { class: 'paper' }, [preview(it)])]),
       el('div', { class: 'card-body' }, [
         el('div', { class: 'card-title', text: it.title }),
@@ -292,12 +294,13 @@
     card.addEventListener('dragend', function () { dragging = null; document.body.classList.remove('dragging'); });
     return c;
   }
-  // a page's thumbnail is the page itself, scaled down (lazily, inert), unless an image was uploaded
+  // a saved thumbnail image, or nothing: running every listed page live would bog the list down.
+  // A document is static (no scripts of its own), so it still shows itself, scaled down.
   function preview(it) {
-    return it.thumb_img
-      ? el('img', { src: '/a/' + it.id + '/thumb?v=' + it.thumb_img, alt: '', loading: 'lazy', draggable: 'false' })
-      : el('iframe', { src: '/c/' + it.id + '/0?raw=1' + (it.thumb_y ? '&vy=' + it.thumb_y : ''), loading: 'lazy', tabindex: '-1', 'aria-hidden': 'true',
-        sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
+    if (it.thumb_img) return el('img', { src: '/a/' + it.id + '/thumb?v=' + it.thumb_img, alt: '', loading: 'lazy', draggable: 'false' });
+    if (it.kind !== 'markdown') return null;
+    return el('iframe', { src: '/c/' + it.id + '/0?raw=1' + (it.thumb_y ? '&vy=' + it.thumb_y : ''), loading: 'lazy', tabindex: '-1', 'aria-hidden': 'true',
+      sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
   }
   // a folder shows its newest artifacts in a 2×2 grid, empty slots dashed
   function folderCell(f) {
