@@ -4,6 +4,20 @@
   'use strict';
   var boot = JSON.parse(document.body.dataset.boot);
   var A = boot.artifact;
+  // This page may be the service worker's saved copy (web/sw.js). When the
+  // server's page has changed since, start over from the new copy, which the
+  // worker has saved by then: a new version, a rename, or lost access.
+  if (navigator.serviceWorker) {
+    // not twice in a row, so a page that differs on every load can't loop
+    var restarted = false;
+    try { restarted = sessionStorage.getItem('vitrine.stale') === location.pathname; sessionStorage.removeItem('vitrine.stale'); } catch (x) { }
+    navigator.serviceWorker.onmessage = function (e) {
+      if (e.data !== 'stale' || restarted) return;
+      try { sessionStorage.setItem('vitrine.stale', location.pathname); } catch (x) { }
+      location.reload();
+    };
+    navigator.serviceWorker.register('/sw.js').catch(function () { });
+  }
   var $ = function (id) { return document.getElementById(id); };
   var frame = $('frame');
   var LV = { none: 0, view: 1, interact: 2, edit: 3, owner: 4 };
@@ -78,10 +92,10 @@
     // documents reopen where the reader was
     var at = '';
     if (A.kind === 'markdown' && mdPos && mdPos.y > 0) {
-      at = '?vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
+      at = '&vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
     }
     if (A.kind !== 'markdown') mdPos = null; // a page opens at the top
-    frame.src = '/c/' + A.id + '/' + n + at;
+    frame.src = '/c/' + A.id + '/' + n + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
     render();
   }
   function goVersion(n, follow) {
@@ -159,7 +173,7 @@
     box.textContent = ''; box.appendChild(paper);
     if (p.file) previewURL = URL.createObjectURL(p.file);
     if (p.file || p.img) paper.appendChild(el('img', { alt: '', src: p.file ? previewURL : '/a/' + A.id + '/thumb?v=' + p.img }));
-    else paper.appendChild(el('iframe', { src: '/c/' + A.id + '/' + state.shown + '?raw=1' + (p.y ? '&vy=' + p.y : ''), tabindex: '-1', 'aria-hidden': 'true',
+    else paper.appendChild(el('iframe', { src: '/c/' + A.id + '/' + state.shown + '?raw=1&k=' + A.frame_key + (p.y ? '&vy=' + p.y : ''), tabindex: '-1', 'aria-hidden': 'true',
       sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' }));
     box.style.setProperty('--s', paper.clientWidth / 1024);
   }

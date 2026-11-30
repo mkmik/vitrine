@@ -74,7 +74,6 @@ func contentHeaders(h http.Header, csp string) {
 	h.Set("X-DNS-Prefetch-Control", "off")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cache-Control", "private, no-cache") // revalidated by ETag, see handleFrame
 }
 
 func (s *Server) contentCSP(frameAncestors string) string {
@@ -267,7 +266,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		"title": a.Title, "artifact": map[string]any{
 			"id": a.ID, "title": a.Title, "description": a.Description, "head": a.Head, "shown": shown, "follow": follow,
 			"pinned": acc.Pinned, "level": levelName(acc.Level), "caps": a.Caps().Names, "url": s.artifactURL(a.ID), "kind": a.Kind,
-			"updated_at": a.UpdatedAt,
+			"updated_at": a.UpdatedAt, "frame_key": frameKey(a),
 		},
 		"thumb": thumbJSON(s.st.thumbMeta(a.ID)),
 	}))
@@ -310,14 +309,22 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	y, _ := strconv.Atoi(r.URL.Query().Get("vy")) // documents read it themselves
 	y = max(y, 0)
-	// A version never changes, so the browser keeps the frame and asks again
-	// each time (access is checked above): the list's thumbnails and a reload
-	// get a 304 and skip the body. bootID covers a new runtime or CSP.
+	// A version never changes. With the k the shell got from the server
+	// (frameKey) the URL names exact bytes, so the browser keeps them without
+	// asking again: a reload costs no round trip. Access was checked by the
+	// shell that built the URL. Without k (or with an old one, or for /0, which
+	// follows the head) the browser asks each time and gets a 304.
+	cc := "private, no-cache"
+	if n := pathInt(r, "n"); n > 0 && r.URL.Query().Get("k") == frameKey(a) {
+		cc = "private, max-age=31536000, immutable"
+	}
+	// a cached copy must never answer a top-level visit, which is redirected above
+	w.Header().Add("Vary", "Sec-Fetch-Dest")
 	sum := sha256.Sum256([]byte(fmt.Sprint(a.ID, shown, mode, y, a.Kind, a.Title)))
 	etag := `W/"` + bootID + "-" + hex.EncodeToString(sum[:12]) + `"`
 	w.Header().Set("ETag", etag)
 	if inm := r.Header.Get("If-None-Match"); inm == "*" || strings.Contains(inm, etag[2:]) {
-		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("Cache-Control", cc)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -326,7 +333,15 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", cc)
 	s.serveContent(w, a, html, mode, "'self'", y)
+}
+
+// frameKey changes whenever a version's frame bytes could: on a restart (new
+// runtime or CSP, as bootID) or a new title (documents show it).
+func frameKey(a *Artifact) string {
+	sum := sha256.Sum256([]byte(a.Title))
+	return bootID + hex.EncodeToString(sum[:4])
 }
 
 func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +364,7 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	// The bare page is still framed: a top-level page could navigate itself
 	// anywhere, a framed one is held to /c/ by this wrapper's CSP.
 	s.renderPage(w, "raw.html", map[string]any{"title": a.Title, "frameable": true,
-		"src": "/c/" + a.ID + "/" + strconv.Itoa(shown) + "?raw=1"})
+		"src": "/c/" + a.ID + "/" + strconv.Itoa(shown) + "?raw=1&k=" + frameKey(a)})
 }
 
 // handleSource returns a version's stored text as-is: the markdown of a
