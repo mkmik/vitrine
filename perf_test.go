@@ -57,6 +57,27 @@ func TestCachingAndCompression(t *testing.T) {
 	if w := get("/c/"+a.ID+"/0", "If-None-Match", etag); w.Code != 200 {
 		t.Fatalf("another mode reused the etag: %d", w.Code)
 	}
+	// the shell's k pins exact bytes of a numbered version: kept without asking
+	k := frameKey(a)
+	for path, want := range map[string]string{
+		"/c/" + a.ID + "/1?k=" + k:       "private, max-age=31536000, immutable",
+		"/c/" + a.ID + "/1?raw=1&k=" + k: "private, max-age=31536000, immutable",
+		"/c/" + a.ID + "/1?k=old":        "private, no-cache",
+		"/c/" + a.ID + "/1":              "private, no-cache",
+		"/c/" + a.ID + "/0?k=" + k:       "private, no-cache", // follows the head
+	} {
+		w := get(path)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != want || !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+			t.Fatalf("%s: %d %v", path, w.Code, w.Header())
+		}
+		if w := get(path, "If-None-Match", w.Header().Get("ETag")); w.Code != 304 || w.Header().Get("Cache-Control") != want {
+			t.Fatalf("%s revalidation: %d %v", path, w.Code, w.Header())
+		}
+	}
+	a.Title = "renamed"
+	if frameKey(a) == k {
+		t.Fatal("a new title must change the frame key")
+	}
 	// thumbnails get the hardening but not the viewer's runtime
 	r := httptest.NewRequest("GET", frame, nil)
 	w = httptest.NewRecorder()
