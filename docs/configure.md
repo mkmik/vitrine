@@ -1,6 +1,10 @@
 # Configure
 
 Everything is environment variables (on an exe.dev VM: `/etc/vitrine/env`).
+Each one also has a flag, which wins over it: `VITRINE_BASE_URL` is
+`--base-url`; `vitrine --help` lists them all. A variable set to nothing
+counts as unset. Lists are comma-separated lowercase entries with no
+spaces, and URLs have no trailing `/`: vitrine refuses to start otherwise.
 
 ```
 VITRINE_BASE_URL=https://artifacts.example.com   # the public URL: OAuth metadata, cookies, CSP and WebSocket checks use it

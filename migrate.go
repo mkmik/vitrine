@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"flag"
 	"fmt"
 	"log"
 	"strings"
@@ -13,18 +12,17 @@ var copyTables = []string{"users", "sessions", "tokens", "oauth_clients", "oauth
 
 // cmdMigrateStore copies a whole store between backends, either way:
 //
-//	vitrine migrate-store -from /var/lib/vitrine/vitrine.db -to postgres://...
-//	vitrine migrate-store -from postgres://... -to copy.db
+//	vitrine migrate-store --from /var/lib/vitrine/vitrine.db --to postgres://...
+//	vitrine migrate-store --from postgres://... --to copy.db
 //
 // The destination must be empty. Stop the server first (or copy a backup).
-func cmdMigrateStore(args []string) {
-	fs := flag.NewFlagSet("migrate-store", flag.ExitOnError)
-	from := fs.String("from", "", "source: SQLite file or postgres:// URL")
-	to := fs.String("to", "", "destination: SQLite file or postgres:// URL (must be empty)")
-	fs.Parse(args)
-	if *from == "" || *to == "" {
-		log.Fatal("usage: vitrine migrate-store -from SRC -to DST")
-	}
+type migrateCmd struct {
+	From string `required:"" help:"source: SQLite file or postgres:// URL"`
+	To   string `required:"" help:"destination: SQLite file or postgres:// URL (must be empty)"`
+}
+
+func (c *migrateCmd) Run() error {
+	from, to := &c.From, &c.To
 	src, err := openStore(*from)
 	if err != nil {
 		log.Fatalf("source: %v", err)
@@ -41,6 +39,7 @@ func cmdMigrateStore(args []string) {
 		fmt.Printf("%-14s %d\n", t, n[t])
 	}
 	fmt.Printf("%-14s %d (rebuilt)\n", "search index", n["artifacts"])
+	return nil
 }
 
 func migrateStore(src, dst *Store) (map[string]int, error) {
