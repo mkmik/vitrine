@@ -379,7 +379,7 @@
   });
 
   // ---------------- live connection ----------------
-  var ws = null, wsSeq = 0, wsWait = new Map(), queue = [], backoff = 500;
+  var ws = null, wsSeq = 0, wsWait = new Map(), queue = [], backoff = 500, retryT = 0;
   function wsSend(m) {
     return new Promise(function (res, rej) {
       m.id = ++wsSeq;
@@ -389,6 +389,7 @@
     });
   }
   function connect() {
+    retryT = 0;
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws/' + A.id);
     ws.onopen = function () { backoff = 500; };
@@ -436,9 +437,17 @@
       if (was) toFrame({ t: 'ev', ev: 'conn', connected: false });
       activeSubs.forEach(function (x, k) { pollSubs.add(k); });
       if (pollSubs.size && !pollT) schedulePoll(POLL_MS);
-      setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 15000);
+      retryT = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 15000);
     };
   }
+  // a hidden tab's retry timer can be held back a minute or more, and the wait
+  // grows to 15 s: when the viewer comes back, or the network does, retry now
+  function reconnectNow() {
+    if (document.visibilityState !== 'visible' || !retryT) return;
+    clearTimeout(retryT); retryT = 0; backoff = 500; connect();
+  }
+  document.addEventListener('visibilitychange', reconnectNow);
+  addEventListener('online', reconnectNow);
   // an open socket keeps the page out of the back/forward cache; onclose reconnects when it is restored
   addEventListener('pagehide', function (e) { if (e.persisted && ws) ws.close(); });
   function onHead(n) {
