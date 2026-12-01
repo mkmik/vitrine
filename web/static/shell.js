@@ -54,6 +54,7 @@
     $('renameBtn').hidden = lv < LV.edit;
     $('dupBtn').hidden = !boot.can_create;
     $('thumbBtn').hidden = lv < LV.edit;
+    $('delBtn').hidden = lv < LV.owner;
     $('edited').textContent = state.updated ? 'Edited ' + fmtTime(state.updated) : '';
     var label = 'v' + state.shown;
     if (state.pinned) label += ' · pinned';
@@ -157,6 +158,12 @@
     menu.hidePopover();
     api('POST', '/api/artifacts/' + A.id + '/duplicate', { version: state.follow ? 0 : state.shown })
       .then(function (j) { location.href = '/a/' + j.id; }, function (e) { alert(e.message); });
+  });
+
+  $('delBtn').addEventListener('click', function () {
+    menu.hidePopover();
+    if (!confirm('Delete "' + state.title + '"? Its link stops working for everyone. This cannot be undone.')) return;
+    api('DELETE', '/api/artifacts/' + A.id).then(function () { location.href = '/'; }, function (e) { alert(e.message); });
   });
 
   // thumbnail: the page at a scroll offset ("current view"), or an uploaded image
