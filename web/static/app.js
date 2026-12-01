@@ -388,6 +388,10 @@
     folders.forEach(function (f) { items.push({ label: f.name, icon: I.folder, check: it.folder === f.id, act: function () { fileTo(it, f.id, c); } }); });
     items.push({ label: 'New folder…', icon: I.newFolder, act: function () { newFolder().then(function (f) { fileTo(it, f.id, c); }, function () { }); } });
     if (it.folder) items.push({ sep: true }, { label: 'Remove from folder', icon: I.out, act: function () { fileTo(it, '', c); } });
+    if (it.level === 'owner') items.push({ sep: true }, { label: 'Delete', icon: I.trash, danger: true, act: function () {
+      if (!confirm('Delete "' + it.title + '"? Its link stops working for everyone. This cannot be undone.')) return;
+      api('DELETE', '/api/artifacts/' + it.id).then(function () { c.remove(); }, fail);
+    } });
     openMenu(btn, items);
   }
   function folderMenu(btn, f) {

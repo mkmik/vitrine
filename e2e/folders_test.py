@@ -107,6 +107,22 @@ def run(engine):
     check(other.evaluate(FETCH, ["POST", "/api/artifacts/" + aid + "/folder", {"folder": ""}]) == 404, "another user can't file an artifact they can't see")
     check(pg.evaluate(FETCH, ["POST", "/api/artifacts/" + aid + "/folder", {"folder": fid}]) == 404, "filing into a deleted folder is refused")
 
+    # delete an artifact: from its menu in the list, and from the title menu in the viewer
+    gone = [tool("create", title=t, html="<h1>" + t + "</h1>")["id"] for t in ("Gone A", "Gone B")]
+    pg.reload()
+    check(wait_for(lambda: loose().count() == 8), "two more artifacts")
+    a = loose().filter(has_text="Gone A"); a.hover(); a.locator(".more").click()
+    pg.locator(".menu button", has_text="Delete").click()
+    check(wait_for(lambda: loose().count() == 7 and loose().filter(has_text="Gone A").count() == 0), "delete an artifact from the list")
+    v = pg.context.new_page() # a fresh tab: Firefox's driver sometimes trips navigating away from the list
+    v.on("dialog", lambda d: d.accept())
+    v.goto(BASE + "/a/" + gone[1])
+    v.locator("#title").click()
+    v.locator("#delBtn").click()
+    check(wait_for(lambda: v.evaluate("location.pathname") == "/" and v.locator(".cell:not(.fcell)").count() == 6), "delete an artifact from the viewer: back to the list")
+    v.close()
+    check(other.evaluate(FETCH, ["DELETE", "/api/artifacts/" + aid, None]) == 404, "another user can't delete an artifact")
+
     ph = b.new_context(viewport={"width": 390, "height": 800}, storage_state=pg.context.storage_state()).new_page()
     ph.goto(BASE + "/")
     wait_for(lambda: ph.locator(".fcell").count() == 1)
