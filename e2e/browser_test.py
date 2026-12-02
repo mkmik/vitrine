@@ -22,7 +22,7 @@ def wait_for(fn, timeout=8):
         time.sleep(0.15)
     return None
 
-PAGE1 = "<!doctype html><html><head><title>live</title></head><body><h1 id=h>version one</h1></body></html>"
+PAGE1 = "<!doctype html><html><head><title>live</title></head><body><h1 id=h>version one</h1><div style=height:3000px></div></body></html>"
 PAGE2 = """<!doctype html><html><head><title>collab</title></head><body><pre id=out>{}</pre>
 <script>
 (async () => {
@@ -88,8 +88,12 @@ with sync_playwright() as p:
     fr = lambda pg: pg.frame_locator("#frame")
     check(wait_for(lambda: fr(owner).locator("#h").inner_text() == "version one"), "shell renders the frame")
     check(wait_for(lambda: "on" in owner.locator("#conn").get_attribute("class")), "live connection up")
+    frame_of = lambda pg: [x for x in pg.frames if "/c/" + a1["id"] in x.url][0]
+    frame_of(owner).evaluate("window.scrollTo(0, 900)")
+    time.sleep(0.5)  # the runtime reports the offset after 150 ms
     tool("edit", id=a1["id"], base_version=1, edits=[{"old_text": "version one", "new_text": "version two"}])
     check(wait_for(lambda: fr(owner).locator("#h").inner_text() == "version two"), "auto-refresh shows v2")
+    check(wait_for(lambda: frame_of(owner).evaluate("window.scrollY") == 900), "auto-refresh keeps the page's scroll position")
     check(owner.locator("#ver").inner_text() == "v2", "version label v2")
     owner.locator("#auto").uncheck()
     tool("edit", id=a1["id"], base_version=2, edits=[{"old_text": "version two", "new_text": "version three"}])

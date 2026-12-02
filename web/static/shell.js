@@ -90,12 +90,11 @@
   function load(n) {
     state.shown = n;
     state.pendingHead = 0;
-    // documents reopen where the reader was
+    // a refresh reopens where the reader was: documents at the same heading, pages at the same offset
     var at = '';
-    if (A.kind === 'markdown' && mdPos && mdPos.y > 0) {
+    if (mdPos && mdPos.y > 0) {
       at = '&vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
     }
-    if (A.kind !== 'markdown') mdPos = null; // a page opens at the top
     frame.src = '/c/' + A.id + '/' + n + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
     render();
   }
