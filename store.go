@@ -288,7 +288,7 @@ func (s *Store) upsertUser(sub, email, name string) (*User, error) {
 	u := &User{}
 	err := s.db.QueryRow(`SELECT id, sub, email, name FROM users WHERE sub=?`, sub).Scan(&u.ID, &u.Sub, &u.Email, &u.Name)
 	if err == sql.ErrNoRows && !strings.HasPrefix(sub, "local|") {
-		// A real sign-in adopts a placeholder the CLI created for this email (import, token -create).
+		// A real sign-in adopts a placeholder the CLI created for this email (import, token --create).
 		var id string
 		if s.db.QueryRow(`SELECT id FROM users WHERE sub=?`, "local|"+email).Scan(&id) == nil {
 			if _, err := s.db.Exec(`UPDATE users SET sub=?, name=CASE WHEN ?<>'' THEN ? ELSE name END WHERE id=?`, sub, name, name, id); err == nil {

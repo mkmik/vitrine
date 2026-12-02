@@ -41,7 +41,7 @@ start() {
     rm -f /tmp/vt/test.db*; DB=/tmp/vt/test.db
   fi
   export VITRINE_AUTH=dev VITRINE_ADDR=127.0.0.1:8899 VITRINE_BASE_URL=http://127.0.0.1:8899 VITRINE_DB="$DB"
-  /tmp/vitrine-new token -email marko@test -name cli -create | grep -o 'vit_[A-Za-z0-9_-]*' > /tmp/vt/tok
+  /tmp/vitrine-new token --email marko@test --name cli --create | grep -o 'vit_[A-Za-z0-9_-]*' > /tmp/vt/tok
   /tmp/vitrine-new serve > /tmp/vt/log 2>&1 &
   for i in $(seq 1 100); do curl -s -o /dev/null "$VITRINE_BASE_URL/" && break; sleep 0.1; done
 }

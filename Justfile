@@ -12,8 +12,8 @@ export VITRINE_ADDR := "127.0.0.1:" + port
 export VITRINE_BASE_URL := "http://127.0.0.1:" + port
 export VITRINE_DB := env("VITRINE_DB", "/tmp/vitrine-dev.db")
 
-# mint a token (same VITRINE_DB as the server; -create makes the user)
-_token := 'set -euo pipefail; export VITRINE_TOKEN=$(go run . token -email ' + email + ' -create)'
+# mint a token (same VITRINE_DB as the server; --create makes the user)
+_token := 'set -euo pipefail; export VITRINE_TOKEN=$(go run . token --email ' + email + ' --create)'
 
 # run the dev server (dev sign-in only works on loopback)
 serve:

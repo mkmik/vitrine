@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -14,19 +13,18 @@ var titleRE = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
 // cmdImport imports HTML files as new artifacts owned by a user:
 //
-//	vitrine import -owner you@example.com [-title T] file.html...
+//	vitrine import --owner you@example.com [--title T] file.html...
 //
 // For a path like .../u/Hello_World-16c166eb/index.html the title defaults to
 // the page's <title>, else the directory name without its hash suffix.
-func cmdImport(args []string) {
-	fs := flag.NewFlagSet("import", flag.ExitOnError)
-	owner := fs.String("owner", "", "owner email (required; created if missing)")
-	title := fs.String("title", "", "title (single file only)")
-	fs.Parse(args)
-	if *owner == "" || fs.NArg() == 0 {
-		log.Fatal("usage: vitrine import -owner EMAIL file.html|file.md...")
-	}
-	cfg := loadConfig()
+type importCmd struct {
+	Owner string   `required:"" help:"owner email (created if missing)"`
+	Title string   `help:"title (single file only)"`
+	Files []string `arg:"" help:"file.html or file.md"`
+}
+
+func (c *importCmd) Run(cfg *Config) error {
+	owner, title := &c.Owner, &c.Title
 	st, err := openStore(cfg.DBPath)
 	if err != nil {
 		log.Fatal(err)
@@ -37,7 +35,7 @@ func cmdImport(args []string) {
 			log.Fatal(err)
 		}
 	}
-	for _, f := range fs.Args() {
+	for _, f := range c.Files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			log.Fatal(err)
@@ -71,4 +69,5 @@ func cmdImport(args []string) {
 		}
 		fmt.Printf("%s\t%s\t%s/a/%s\n", f, t, cfg.BaseURL, a.ID)
 	}
+	return nil
 }
