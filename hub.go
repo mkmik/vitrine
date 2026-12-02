@@ -117,16 +117,23 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	c.push(map[string]any{"ev": "hello", "peer": c.peer, "level": levelName(acc.Level), "pinned": acc.Pinned, "head": a.Head,
 		"title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities, "uid": uid})
 
+	// The writer closes the socket itself once it stops, so whatever was
+	// queued before close() still goes out first: a revoked viewer gets the
+	// "access" message that sends its page away, not just a dropped socket.
 	go func() { // writer
+		defer cancel()
+		defer ws.Close(websocket.StatusNormalClosure, "")
 		t := time.NewTicker(25 * time.Second)
 		defer t.Stop()
+		write := func(ctx context.Context, d time.Duration, b []byte) error {
+			wctx, wc := context.WithTimeout(ctx, d)
+			defer wc()
+			return ws.Write(wctx, websocket.MessageText, b)
+		}
 		for {
 			select {
 			case b := <-c.send:
-				wctx, wc := context.WithTimeout(ctx, 10*time.Second)
-				err := ws.Write(wctx, websocket.MessageText, b)
-				wc()
-				if err != nil {
+				if write(ctx, 10*time.Second, b) != nil {
 					c.close()
 					return
 				}
@@ -135,19 +142,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				ws.Ping(pctx)
 				pc()
 			case <-c.done:
-				return
+				fctx, fc := context.WithTimeout(ctx, 2*time.Second) // a slow consumer gets no more than this
+				defer fc()
+				for { // flush what was queued
+					select {
+					case b := <-c.send:
+						if write(fctx, 10*time.Second, b) != nil {
+							return
+						}
+					default:
+						return
+					}
+				}
 			case <-ctx.Done():
 				return
 			}
 		}
-	}()
-	go func() {
-		select {
-		case <-c.done:
-		case <-ctx.Done():
-		}
-		ws.Close(websocket.StatusNormalClosure, "")
-		cancel()
 	}()
 	for {
 		_, data, err := ws.Read(ctx)
