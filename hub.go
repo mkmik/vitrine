@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -116,6 +117,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	c.push(map[string]any{"ev": "hello", "peer": c.peer, "level": levelName(acc.Level), "pinned": acc.Pinned, "head": a.Head,
 		"title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities, "uid": uid})
+	s.hub.broadcastViewers(a.ID)
 
 	// The writer closes the socket itself once it stops, so whatever was
 	// queued before close() still goes out first: a revoked viewer gets the
@@ -464,6 +466,30 @@ func (h *Hub) remove(c *wsConn) {
 	}
 	h.mu.Unlock()
 	liveViewers.Dec()
+	h.broadcastViewers(c.aid)
+}
+
+type viewerOut struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// broadcastViewers tells every open view of an artifact which signed-in
+// people have it open, one entry per person however many tabs they use.
+func (h *Hub) broadcastViewers(aid string) {
+	cs := h.connsOf(aid)
+	seen := map[string]bool{}
+	vs := []viewerOut{}
+	for _, c := range cs {
+		if c.user != nil && !seen[c.user.ID] {
+			seen[c.user.ID] = true
+			vs = append(vs, viewerOut{c.user.ID, c.user.DisplayName()})
+		}
+	}
+	sort.Slice(vs, func(i, j int) bool { return vs[i].Name < vs[j].Name })
+	for _, c := range cs {
+		c.push(map[string]any{"ev": "viewers", "viewers": vs})
+	}
 }
 
 func (h *Hub) connsOf(aid string) []*wsConn {
