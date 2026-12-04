@@ -100,7 +100,8 @@
     check: 'M5 12l5 5L20 7',
     pen: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
     trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
-    out: 'M15 18l-6-6 6-6'
+    out: 'M15 18l-6-6 6-6',
+    copy: 'M9 4h6v3H9zM8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2'
   };
   function icon(d, size) {
     var NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
@@ -383,11 +384,19 @@
     menu.style.top = (r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
     var first = menu.querySelector('button'); if (first) first.focus();
   }
+  // the fetch runs inside ClipboardItem so Safari keeps the click's permission
+  function copyMarkdown(it) {
+    if (!navigator.clipboard || !window.ClipboardItem) return;
+    var text = fetch('/a/' + it.id + '/source').then(function (r) { return r.ok ? r.text() : Promise.reject(new Error(r.statusText)); })
+      .then(function (t) { return new Blob([t], { type: 'text/plain' }); });
+    navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]).then(null, fail);
+  }
   function itemMenu(btn, it, c) {
     var items = [{ head: 'Move to folder' }];
     folders.forEach(function (f) { items.push({ label: f.name, icon: I.folder, check: it.folder === f.id, act: function () { fileTo(it, f.id, c); } }); });
     items.push({ label: 'New folder…', icon: I.newFolder, act: function () { newFolder().then(function (f) { fileTo(it, f.id, c); }, function () { }); } });
     if (it.folder) items.push({ sep: true }, { label: 'Remove from folder', icon: I.out, act: function () { fileTo(it, '', c); } });
+    if (it.kind === 'markdown') items.push({ sep: true }, { label: 'Copy as Markdown', icon: I.copy, act: function () { copyMarkdown(it); } });
     if (it.level === 'owner') items.push({ sep: true }, { label: 'Delete', icon: I.trash, danger: true, act: function () {
       if (!confirm('Delete "' + it.title + '"? Its link stops working for everyone. This cannot be undone.')) return;
       api('DELETE', '/api/artifacts/' + it.id).then(function () { c.remove(); }, fail);

@@ -62,6 +62,22 @@ with sync_playwright() as p:
         check(owner.locator("#" + b).is_visible(), "owner's title menu has " + b)
     owner.locator("#copyItem").click()
     check(wait_for(lambda: owner.evaluate("navigator.clipboard.readText()") == url), "title menu copies the link")
+    check(not owner.locator("#mdItem").is_visible(), "a page has no Copy as Markdown")
+
+    # --- Copy as Markdown: a document's source, from the title menu and from the list ---
+    MD = "# Copy me\n\n- one\n- **two**\n"
+    did = tool("create", title="Copy md", markdown=MD)["id"]
+    owner.goto(BASE + "/a/" + did)
+    menu(owner)
+    owner.locator("#mdItem").click()
+    check(wait_for(lambda: owner.evaluate("navigator.clipboard.readText()") == MD), "title menu copies a document's markdown")
+    owner.goto(BASE + "/")
+    card = owner.locator(".cell", has_text="Copy md"); card.hover(); card.locator(".more").click()
+    owner.evaluate("navigator.clipboard.writeText('')")
+    owner.locator(".menu button", has_text="Copy as Markdown").click()
+    check(wait_for(lambda: owner.evaluate("navigator.clipboard.readText()") == MD), "list menu copies a document's markdown")
+    owner.goto(url)
+    check(wait_for(lambda: shown(owner)), "back on the page")
 
     # --- thumbnail dialog ---
     menu(owner)

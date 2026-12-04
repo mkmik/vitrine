@@ -70,6 +70,7 @@
     $('src').title = A.kind === 'markdown' ? 'Markdown source' : 'Page source';
     $('rawItem').href = $('raw').href;
     $('srcItem').href = $('src').href;
+    $('mdItem').hidden = A.kind !== 'markdown';
     var b = $('badge');
     if (state.pendingHead && state.follow) { b.hidden = false; b.textContent = 'New version v' + state.pendingHead + ' — refresh'; }
     else if (!state.follow && !state.pinned && state.head > state.shown && lv >= LV.edit) { b.hidden = false; b.textContent = 'Latest is v' + state.head; }
@@ -119,6 +120,17 @@
       label.textContent = 'Copied';
       setTimeout(function () { menu.hidePopover(); label.textContent = 'Copy link'; }, 700);
     }, function () { menu.hidePopover(); });
+  });
+  // a document's markdown source, as stored. The fetch runs inside ClipboardItem so Safari keeps the click's permission.
+  $('mdItem').addEventListener('click', function () {
+    var label = this.querySelector('span');
+    if (!navigator.clipboard || !window.ClipboardItem) return menu.hidePopover();
+    var text = fetch($('src').href).then(function (r) { return r.ok ? r.text() : Promise.reject(new Error(r.statusText)); })
+      .then(function (t) { return new Blob([t], { type: 'text/plain' }); });
+    navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]).then(function () {
+      label.textContent = 'Copied';
+      setTimeout(function () { menu.hidePopover(); label.textContent = 'Copy as Markdown'; }, 700);
+    }, function (e) { menu.hidePopover(); alert(e.message); });
   });
   $('copyBtn').addEventListener('click', function () {
     if (navigator.clipboard) navigator.clipboard.writeText(A.url).then(function () { $('copyBtn').textContent = 'Copied'; setTimeout(function () { $('copyBtn').textContent = 'Copy link'; }, 1500); });
