@@ -394,6 +394,17 @@
       if (ws && ws.readyState === 1 && state.connected) ws.send(s); else queue.push(s);
     });
   }
+  // the other people who have this artifact open, as initials in the bar
+  function renderViewers(vs) {
+    var box = $('viewers'); box.textContent = '';
+    vs.filter(function (v) { return v.id !== state.uid; }).forEach(function (v) {
+      var h = 0; for (var i = 0; i < v.id.length; i++) h = (h * 31 + v.id.charCodeAt(i)) % 360;
+      var ini = v.name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(function (w) { return w[0]; }).join('').toUpperCase();
+      var b = el('span', { 'class': 'viewer', title: v.name + ' is viewing', text: ini });
+      b.style.background = 'hsl(' + h + ' 55% 45%)'; // a property, not an attribute: the CSP refuses inline style attributes
+      box.appendChild(b);
+    });
+  }
   function connect() {
     retryT = 0;
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -408,7 +419,7 @@
       }
       switch (m.ev) {
         case 'hello':
-          state.connected = true; state.peer = m.peer; state.level = m.level; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
+          state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
           queue.splice(0).forEach(function (s) { ws.send(s); });
           if (m.head > state.head) onHead(m.head);
           render();
@@ -424,6 +435,9 @@
         case 'access':
           location.reload();
           break;
+        case 'viewers':
+          renderViewers(m.viewers || []);
+          break;
         case 'deleted':
           frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
           break;
@@ -437,7 +451,7 @@
     };
     ws.onclose = function () {
       var was = state.connected;
-      state.connected = false; render();
+      state.connected = false; render(); renderViewers([]);
       wsWait.forEach(function (w) { w.rej({ code: 'unavailable', message: 'connection lost' }); }); wsWait.clear();
       queue = [];
       if (was) toFrame({ t: 'ev', ev: 'conn', connected: false });

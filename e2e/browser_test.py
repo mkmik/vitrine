@@ -136,6 +136,8 @@ with sync_playwright() as p:
     check(wait_for(lambda: rj(owner).get("priv") == "secret-marko" and rj(friend).get("priv") == "secret-friend"), "private data/users subtree")
     check(wait_for(lambda: rj(owner).get("lease") is not None and rj(friend).get("lease") is not None and rj(owner)["lease"] != rj(friend)["lease"]), "lease: exactly one holder")
     check(wait_for(lambda: rj(owner).get("peers") == "friend,me:marko" and rj(friend).get("peers") == "marko,me:friend"), "room presence: both see both")
+    vw = lambda pg: pg.locator("#viewers .viewer").evaluate_all("es => es.map(e => e.textContent + ':' + e.title).join(',')")
+    check(wait_for(lambda: vw(owner) == "F:friend is viewing" and vw(friend) == "M:marko is viewing"), "the bar shows who else has it open")
     check(rj(owner).get("profile") == "marko" and rj(owner).get("owner") is True and rj(friend).get("owner") is False, "user profile + isOwner")
     owner_frame = owner.frame_locator("#frame")
     res = owner.frames[1].evaluate("emitPing(7)")
