@@ -118,6 +118,13 @@ select.quiet:hover { background-color: var(--hover); }
 .cell > .more { position: absolute; top: 8px; right: 8px; background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12); opacity: 0; }
 .cell:hover > .more, .cell > .more:focus-visible, .cell > .more[aria-expanded="true"] { opacity: 1; }
 @media (hover: none) { .cell > .more { opacity: 1; } }
+/* a star: shown on hover, and always once starred */
+.cell > .star { position: absolute; top: 8px; right: 48px; background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12); opacity: 0; }
+.cell:hover > .star, .cell > .star:focus-visible, .cell > .star.on { opacity: 1; }
+@media (hover: none) { .cell > .star { opacity: 1; } }
+.star.on, .star.on:hover { color: #e0a100; }
+.star.on svg path { fill: #f5b301; stroke: #e0a100; }
+.cards.rows .cell > .star { top: 50%; transform: translateY(-50%); }
 .card { display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--fg); overflow: hidden; }
 .card.drop { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .dragging .folder:not(.drop) { border-style: dashed; border-color: var(--accent); }
@@ -135,7 +142,7 @@ select.quiet:hover { background-color: var(--hover); }
 .cards.rows { grid-template-columns: 1fr; gap: 8px; }
 .cards.rows .card { flex-direction: row; }
 .cards.rows .thumb { width: 140px; border-bottom: 0; border-right: 1px solid var(--line); }
-.cards.rows .card-body { justify-content: center; padding-right: 48px; }
+.cards.rows .card-body { justify-content: center; padding-right: 88px; }
 .cards.rows .cell > .more { top: 50%; transform: translateY(-50%); }
 .card:hover { border-color: var(--accent); }
 .card-body { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px 12px; flex: 1; }

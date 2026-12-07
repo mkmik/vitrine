@@ -391,6 +391,50 @@ func TestFolders(t *testing.T) {
 	})
 }
 
+func TestStars(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		u, _ := st.upsertUser("dev|a", "a@example.com", "")
+		other, _ := st.upsertUser("dev|b", "b@example.com", "")
+		a, _ := st.createArtifact(u.ID, kindHTML, "Mine", "", "<p>x</p>", nil, "x")
+		b, _ := st.createArtifact(u.ID, kindHTML, "Plain", "", "<p>x</p>", nil, "x")
+		byLink, _ := st.createArtifact(other.ID, kindHTML, "ByLink", "", "<p>x</p>", nil, "x")
+		st.setGrant(byLink.ID, Grant{Audience: "link", Level: "view"})
+		f, _ := st.createFolder(u.ID, "Work")
+		must(t, st.fileArtifact(u.ID, a.ID, f.ID))
+		list := func(f ListFilter) string {
+			items, err := st.listFor(u, "", 50, 0, f)
+			must(t, err)
+			var out []string
+			for _, it := range items {
+				out = append(out, fmt.Sprintf("%s %v", it.Title, it.Starred))
+			}
+			sort.Strings(out)
+			return strings.Join(out, ",")
+		}
+		if got := list(ListFilter{}); got != "Mine false,Plain false" {
+			t.Fatalf("a link share is not listed until starred: %s", got)
+		}
+		must(t, st.setStar(u.ID, a.ID, true))
+		must(t, st.setStar(u.ID, a.ID, true)) // twice is fine
+		must(t, st.setStar(u.ID, byLink.ID, true))
+		must(t, st.setStar(other.ID, b.ID, true)) // stars are personal
+		if got := list(ListFilter{Starred: true}); got != "ByLink true,Mine true" {
+			t.Fatalf("starred, from any folder: %s", got)
+		}
+		if got := list(ListFilter{}); got != "ByLink true,Mine true,Plain false" {
+			t.Fatalf("all: %s", got)
+		}
+		if !st.starred(u.ID, a.ID) || st.starred(u.ID, b.ID) {
+			t.Fatal("starred() disagrees")
+		}
+		must(t, st.setStar(u.ID, a.ID, false))
+		must(t, st.deleteArtifact(byLink.ID))
+		if got := list(ListFilter{Starred: true}); got != "" {
+			t.Fatalf("after unstarring and deleting: %s", got)
+		}
+	})
+}
+
 func TestDocs(t *testing.T) {
 	each(t, func(t *testing.T, st *Store) {
 		u, _ := st.upsertUser("dev|a", "a@example.com", "")

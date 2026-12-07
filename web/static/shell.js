@@ -171,6 +171,22 @@
       .then(function (j) { location.href = '/a/' + j.id; }, function (e) { alert(e.message); });
   });
 
+  // a personal star, to find it again in the list's Starred tab
+  var starBtn = $('starBtn');
+  function paintStar() {
+    starBtn.classList.toggle('on', !!A.starred);
+    starBtn.title = A.starred ? 'Unstar' : 'Star';
+    starBtn.setAttribute('aria-label', starBtn.title);
+    starBtn.setAttribute('aria-pressed', !!A.starred);
+  }
+  starBtn.hidden = !boot.user;
+  paintStar();
+  starBtn.addEventListener('click', function () {
+    var on = !A.starred;
+    A.starred = on; paintStar();
+    api('POST', '/api/artifacts/' + A.id + '/star', { starred: on }).then(null, function (e) { A.starred = !on; paintStar(); alert(e.message); });
+  });
+
   $('delBtn').addEventListener('click', function () {
     menu.hidePopover();
     if (!confirm('Delete "' + state.title + '"? Its link stops working for everyone. This cannot be undone.')) return;

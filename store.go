@@ -151,6 +151,13 @@ CREATE TABLE IF NOT EXISTS folder_items (
 );
 CREATE INDEX IF NOT EXISTS folder_items_folder ON folder_items(folder_id);
 CREATE INDEX IF NOT EXISTS folder_items_artifact ON folder_items(artifact_id);
+CREATE TABLE IF NOT EXISTS stars (
+  user_id TEXT NOT NULL,
+  artifact_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, artifact_id)
+);
+CREATE INDEX IF NOT EXISTS stars_artifact ON stars(artifact_id);
 `
 
 // openStore opens the store named by VITRINE_DB: a postgres:// URL, or a
@@ -648,7 +655,8 @@ func (s *Store) deleteArtifact(id string) error {
 	}
 	defer tx.Rollback()
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
-		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`} {
+		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
+		`DELETE FROM stars WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}
@@ -665,18 +673,24 @@ type ListItem struct {
 	ThumbY     int     `json:"thumb_y,omitempty"`
 	ThumbImg   int64   `json:"thumb_img,omitempty"` // when the uploaded image changed; 0 = none
 	Folder     string  `json:"folder,omitempty"`    // the viewer's folder holding it
+	Starred    bool    `json:"starred,omitempty"`   // the viewer starred it
 }
 
 // ListFilter narrows a listing. Zero values mean "any".
 type ListFilter struct {
-	Owner  string // "mine" or "shared"
-	Kind   string // kindHTML or kindMarkdown
-	Folder string // a folder id, or "none" for artifacts in no folder
+	Owner   string // "mine" or "shared"
+	Kind    string // kindHTML or kindMarkdown
+	Folder  string // a folder id, or "none" for artifacts in no folder
+	Starred bool   // only those the user starred, in any folder
 }
 
 // accessible is the condition for artifacts u can list: owned, or shared with them or all users.
 // "link" grants open for every signed-in user but are left out on purpose: only those with the link find it. Args: user id, "email:"+email.
 const accessible = `(a.owner_id=? OR a.id IN (SELECT artifact_id FROM grants WHERE audience IN (?, 'users')))`
+
+// listable adds what the user starred and can open by its link: starring is how they keep one.
+// Needs the stars join (sr); same args as accessible.
+const listable = `(` + accessible + ` OR (sr.user_id IS NOT NULL AND a.id IN (SELECT artifact_id FROM grants WHERE audience IN ('link', 'public'))))`
 
 // listFor returns artifacts the user owns or has a person/users grant for, newest first.
 func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFilter) ([]ListItem, error) {
@@ -688,14 +702,15 @@ func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFi
 	}
 	// thumbnail: scroll offset, and when the uploaded image (if any) last changed
 	sel := `SELECT a.id, a.owner_id, a.title, a.description, a.head, a.capabilities, a.created_at, a.updated_at, a.kind, COALESCE(ou.email,''),
-		COALESCE(t.y, 0), CASE WHEN t.mime <> '' THEN t.updated_at ELSE 0 END, COALESCE(fi.folder_id, ''), `
+		COALESCE(t.y, 0), CASE WHEN t.mime <> '' THEN t.updated_at ELSE 0 END, COALESCE(fi.folder_id, ''), sr.user_id IS NOT NULL, `
 	joins := ` LEFT JOIN users ou ON ou.id=a.owner_id LEFT JOIN thumbs t ON t.artifact_id=a.id
-		LEFT JOIN folder_items fi ON fi.artifact_id=a.id AND fi.user_id=?`
-	args := []any{u.ID}
+		LEFT JOIN folder_items fi ON fi.artifact_id=a.id AND fi.user_id=?
+		LEFT JOIN stars sr ON sr.artifact_id=a.id AND sr.user_id=?`
+	args := []any{u.ID, u.ID}
 	var q string
 	switch {
 	case query == "":
-		q = sel + `'' FROM artifacts a` + joins + ` WHERE ` + accessible
+		q = sel + `'' FROM artifacts a` + joins + ` WHERE ` + listable
 		args = append(args, u.ID, "email:"+u.Email)
 	case s.db.pg:
 		tsq := pgTSQuery(query)
@@ -704,12 +719,12 @@ func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFi
 		}
 		q = sel + `ts_headline('english', f.body, tq, 'StartSel=«, StopSel=», MaxWords=14, MinWords=6, MaxFragments=1, FragmentDelimiter=…')
 		FROM artifacts_fts f JOIN artifacts a ON a.id=f.id` + joins + `, to_tsquery('english', ?) tq
-		WHERE ` + accessible + ` AND f.tsv @@ tq`
+		WHERE ` + listable + ` AND f.tsv @@ tq`
 		args = append(args, tsq, u.ID, "email:"+u.Email)
 	default:
 		q = sel + `snippet(artifacts_fts, 3, '«', '»', '…', 12)
 		FROM artifacts_fts f JOIN artifacts a ON a.id=f.id` + joins + `
-		WHERE ` + accessible + ` AND artifacts_fts MATCH ?`
+		WHERE ` + listable + ` AND artifacts_fts MATCH ?`
 		args = append(args, u.ID, "email:"+u.Email, ftsQuery(query))
 	}
 	switch f.Owner {
@@ -732,6 +747,9 @@ func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFi
 		q += ` AND fi.folder_id=?`
 		args = append(args, f.Folder)
 	}
+	if f.Starred {
+		q += ` AND sr.user_id IS NOT NULL`
+	}
 	q += ` AND a.updated_at < ? ORDER BY a.updated_at DESC LIMIT ?`
 	args = append(args, before, limit)
 	rows, err := s.db.Query(q, args...)
@@ -745,13 +763,31 @@ func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFi
 		var caps string
 		li := ListItem{Artifact: a}
 		if err := rows.Scan(&a.ID, &a.OwnerID, &a.Title, &a.Description, &a.Head, &caps, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &li.OwnerEmail,
-			&li.ThumbY, &li.ThumbImg, &li.Folder, &li.Snippet); err != nil {
+			&li.ThumbY, &li.ThumbImg, &li.Folder, &li.Starred, &li.Snippet); err != nil {
 			return nil, err
 		}
 		a.Capabilities = json.RawMessage(caps)
 		out = append(out, li)
 	}
 	return out, rows.Err()
+}
+
+// ---- stars ----
+// A star is personal, like a folder: a mark the user puts on an artifact to find it again.
+
+// setStar stars or unstars an artifact for the user. The caller checks they can see it.
+func (s *Store) setStar(userID, artifactID string, on bool) error {
+	if !on {
+		_, err := s.db.Exec(`DELETE FROM stars WHERE user_id=? AND artifact_id=?`, userID, artifactID)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO stars(user_id, artifact_id, created_at) VALUES(?,?,?) ON CONFLICT(user_id, artifact_id) DO NOTHING`, userID, artifactID, now())
+	return err
+}
+
+func (s *Store) starred(userID, artifactID string) bool {
+	var x int
+	return s.db.QueryRow(`SELECT 1 FROM stars WHERE user_id=? AND artifact_id=?`, userID, artifactID).Scan(&x) == nil
 }
 
 // ---- folders ----

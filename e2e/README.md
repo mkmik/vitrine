@@ -12,7 +12,7 @@ runtime, markdown documents, the page hardening and sign-in.
 | `shell_test.py` | the bar around a page: reload, source and bare-page links, copy link, copy as markdown, the thumbnail dialog (current view, upload, refused file), the share dialog (people, levels, removal, general access) as other users see it, a page deleted while open |
 | `offline_test.py` | saved copies first (`fromCache`), HTTP fallback, polling |
 | `md_test.py` | markdown documents: rendering, sanitizer, images, links, reading position |
-| `folders_test.py` | the artifacts list: tabs, type filter, search, list view, folders (drag and drop, menus, rename, delete), deleting artifacts, and that they stay personal, in three engines |
+| `folders_test.py` | the artifacts list: tabs, type filter, search, list view, stars, folders (drag and drop, menus, rename, delete), deleting artifacts, and that they stay personal, in three engines |
 | `harden_test.py` | WebRTC, child frames, self-navigation, popups and network hints, in three engines; fails against builds without the hardening |
 | `auth_test.py` | sign-in methods (oidc against `mock_idp.py`, proxy headers / secret / JWT, dev) and the configurations that must refuse to start |
 

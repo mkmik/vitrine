@@ -101,6 +101,7 @@
     pen: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
     trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
     out: 'M15 18l-6-6 6-6',
+    star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
     copy: 'M9 4h6v3H9zM8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2'
   };
   function icon(d, size) {
@@ -116,11 +117,11 @@
   }
   function fail(e) { alert(e.message); }
 
-  // what is shown lives in the URL: ?q=&owner=mine|shared&kind=html|markdown&folder=<id>
+  // what is shown lives in the URL: ?q=&owner=mine|shared&kind=html|markdown&folder=<id>&starred=1
   var st;
   function readURL() {
     var p = new URLSearchParams(location.search);
-    st = { q: p.get('q') || '', owner: p.get('owner') || '', kind: p.get('kind') || '', folder: p.get('folder') || '' };
+    st = { q: p.get('q') || '', owner: p.get('owner') || '', kind: p.get('kind') || '', folder: p.get('folder') || '', starred: p.get('starred') || '' };
   }
   function writeURL(push) {
     var p = new URLSearchParams();
@@ -130,10 +131,13 @@
   }
   readURL();
   // the top level, unfiltered, shows folders and the artifacts in none; anything else is a flat list
-  function isRoot() { return !st.folder && !st.q && !st.owner && !st.kind; }
+  function isRoot() { return !st.folder && !st.q && !st.owner && !st.kind && !st.starred; }
 
-  var tabs = [['', 'All'], ['mine', 'Yours'], ['shared', 'Shared with you']].map(function (t) {
-    return el('button', { class: 'tab', role: 'tab', 'data-v': t[0], text: t[1], onclick: function () { st.owner = t[0]; writeURL(); load(); } });
+  // "Starred" ('*') is a tab of its own: the artifacts you starred, newest first, from every folder
+  var tabs = [['', 'All'], ['mine', 'Yours'], ['shared', 'Shared with you'], ['*', 'Starred']].map(function (t) {
+    return el('button', { class: 'tab', role: 'tab', 'data-v': t[0], text: t[1], onclick: function () {
+      st.owner = t[0] === '*' ? '' : t[0]; st.starred = t[0] === '*' ? '1' : ''; writeURL(); load();
+    } });
   });
   var searchBtn = iconBtn(I.search, 'Search', function () {
     if (searchRow.hidden) { searchRow.hidden = false; search.focus(); return; }
@@ -184,11 +188,14 @@
   }
 
   function plainClick(e) { return !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button); }
-  function go(folder) { st = { q: '', owner: '', kind: '', folder: folder }; search.value = ''; writeURL(true); load(); window.scrollTo(0, 0); }
+  function go(folder) { st = { q: '', owner: '', kind: '', folder: folder, starred: '' }; search.value = ''; writeURL(true); load(); window.scrollTo(0, 0); }
 
   // toolbar, search box and breadcrumbs follow the state
   function syncChrome() {
-    tabs.forEach(function (b) { b.classList.toggle('on', b.dataset.v === st.owner); b.setAttribute('aria-selected', b.dataset.v === st.owner); });
+    tabs.forEach(function (b) {
+      var on = b.dataset.v === '*' ? !!st.starred : !st.starred && b.dataset.v === st.owner;
+      b.classList.toggle('on', on); b.setAttribute('aria-selected', on);
+    });
     filterBtn.classList.toggle('on', !!st.kind);
     if (st.q) searchRow.hidden = false; else if (document.activeElement !== search) searchRow.hidden = true;
     var f = folderById(st.folder);
@@ -202,14 +209,14 @@
   var folders = [], last = 0, seq = 0, shown = '';
   function folderById(id) { return folders.filter(function (f) { return f.id === id; })[0]; }
   function listURL() {
-    return '/api/artifacts?q=' + encodeURIComponent(st.q) + (st.owner ? '&owner=' + st.owner : '') + (st.kind ? '&kind=' + st.kind : '') +
+    return '/api/artifacts?q=' + encodeURIComponent(st.q) + (st.owner ? '&owner=' + st.owner : '') + (st.kind ? '&kind=' + st.kind : '') + (st.starred ? '&starred=1' : '') +
       (st.folder ? '&folder=' + encodeURIComponent(st.folder) : isRoot() ? '&folder=none' : '') + (last ? '&before=' + last : '');
   }
   // the page carries the first screen (boot.initial) for the view its URL names
   function initial() {
     var i = boot.initial;
     boot.initial = null;
-    if (!i || ['q', 'owner', 'kind', 'folder'].some(function (k) { return i.key[k] !== st[k]; })) return null;
+    if (!i || ['q', 'owner', 'kind', 'folder', 'starred'].some(function (k) { return i.key[k] !== st[k]; })) return null;
     return Promise.resolve([{ folders: i.folders }, { items: i.items }]);
   }
   function load() {
@@ -245,8 +252,9 @@
     var old = list.querySelector('.empty');
     if (old && list.querySelector('.cell')) old.remove();
     if (list.querySelector('.cell, .empty')) return;
-    var p = [el('p', { text: st.q ? 'Nothing matches.' : st.owner || st.kind ? 'Nothing here.' : st.folder ? 'This folder is empty.' : 'No artifacts yet.' })];
-    if (st.folder && !st.q) p.push(el('p', { class: 'muted', text: 'Drag artifacts onto it, or use "Move to folder" in an artifact\'s menu.' }));
+    var p = [el('p', { text: st.q ? 'Nothing matches.' : st.starred ? 'No starred artifacts yet.' : st.owner || st.kind ? 'Nothing here.' : st.folder ? 'This folder is empty.' : 'No artifacts yet.' })];
+    if (st.starred && !st.q) p.push(el('p', { class: 'muted', text: 'Click the star on an artifact to find it here later.' }));
+    else if (st.folder && !st.q) p.push(el('p', { class: 'muted', text: 'Drag artifacts onto it, or use "Move to folder" in an artifact\'s menu.' }));
     else if (isRoot()) p.push(el('p', { class: 'muted' }, ['Ask an agent to make one — ', el('a', { href: '/settings', text: 'connect it first' }), '.']));
     list.appendChild(el('div', { class: 'empty small' }, p));
   }
@@ -284,6 +292,7 @@
     var btn = iconBtn(I.more, 'Actions for ' + it.title, function () { itemMenu(btn, it, c); });
     btn.classList.add('more');
     c.appendChild(btn);
+    c.appendChild(starBtn(it, c));
     card.addEventListener('dragstart', function (e) {
       e.dataTransfer.setData(DT, it.id);
       e.dataTransfer.effectAllowed = 'move';
@@ -294,6 +303,24 @@
     });
     card.addEventListener('dragend', function () { dragging = null; document.body.classList.remove('dragging'); });
     return c;
+  }
+  function starBtn(it, c) {
+    var b = iconBtn(I.star, '', function () {
+      var on = !it.starred;
+      api('POST', '/api/artifacts/' + it.id + '/star', { starred: on }).then(function () {
+        it.starred = on;
+        if (!on && st.starred) { c.remove(); emptyNote(); } else paint();
+      }, fail);
+    });
+    function paint() {
+      b.classList.toggle('on', !!it.starred);
+      b.title = it.starred ? 'Unstar' : 'Star';
+      b.setAttribute('aria-label', b.title + ' ' + it.title);
+      b.setAttribute('aria-pressed', !!it.starred);
+    }
+    b.classList.add('star');
+    paint();
+    return b;
   }
   // a saved thumbnail image, or nothing: running every listed page live would bog the list down.
   // A document is static (no scripts of its own), so it still shows itself, scaled down.

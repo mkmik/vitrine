@@ -266,7 +266,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		"title": a.Title, "artifact": map[string]any{
 			"id": a.ID, "title": a.Title, "description": a.Description, "head": a.Head, "shown": shown, "follow": follow,
 			"pinned": acc.Pinned, "level": levelName(acc.Level), "caps": a.Caps().Names, "url": s.artifactURL(a.ID), "kind": a.Kind,
-			"updated_at": a.UpdatedAt, "frame_key": frameKey(a),
+			"updated_at": a.UpdatedAt, "frame_key": frameKey(a), "starred": u != nil && s.st.starred(u.ID, a.ID),
 		},
 		"thumb": thumbJSON(s.st.thumbMeta(a.ID)),
 	}))
@@ -440,7 +440,7 @@ func (s *Server) apiList(w http.ResponseWriter, r *http.Request) {
 // index page's first screen both give it.
 func (s *Server) listItems(u *User, qs url.Values) ([]ListItem, error) {
 	before, _ := strconv.ParseInt(qs.Get("before"), 10, 64)
-	items, err := s.st.listFor(u, qs.Get("q"), 60, before, ListFilter{Owner: qs.Get("owner"), Kind: qs.Get("kind"), Folder: qs.Get("folder")})
+	items, err := s.st.listFor(u, qs.Get("q"), 60, before, ListFilter{Owner: qs.Get("owner"), Kind: qs.Get("kind"), Folder: qs.Get("folder"), Starred: qs.Get("starred") != ""})
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +462,7 @@ func (s *Server) listItems(u *User, qs url.Values) ([]ListItem, error) {
 // The query is the one app.js's listURL() sends for that URL.
 func (s *Server) firstScreen(w http.ResponseWriter, r *http.Request, u *User) map[string]any {
 	q, key := url.Values{}, map[string]string{} // key: which view this is, for app.js to check before using it
-	for _, k := range []string{"q", "owner", "kind", "folder"} {
+	for _, k := range []string{"q", "owner", "kind", "folder", "starred"} {
 		v := r.URL.Query().Get(k)
 		key[k] = v
 		if v != "" {
@@ -794,6 +794,22 @@ func (s *Server) apiFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	folderReply(w, map[string]bool{"ok": true}, s.st.fileArtifact(ss.User.ID, a.ID, req.Folder))
+}
+
+// apiStar stars or unstars an artifact the caller can see, for them alone.
+func (s *Server) apiStar(w http.ResponseWriter, r *http.Request) {
+	ss, a, _ := s.loadForAPI(w, r, lvView)
+	if a == nil {
+		return
+	}
+	var req struct {
+		Starred bool `json:"starred"`
+	}
+	if err := readBody(r, &req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad json"})
+		return
+	}
+	folderReply(w, map[string]bool{"starred": req.Starred}, s.st.setStar(ss.User.ID, a.ID, req.Starred))
 }
 
 func folderReply(w http.ResponseWriter, out any, err error) {
