@@ -26,6 +26,10 @@ CHILD = "<script>try{const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stu
 ATTACK = r"""<!doctype html><html><head><title>attack</title></head><body>
 <pre id=out>running</pre>
 <iframe id=static srcdoc="%(CHILD_ESC)s"></iframe>
+<div><template shadowrootmode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div><template shadowroot')</script>mode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div><template s'); document.write('hadowroot', 'mod')</script>e="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div><template shadowroot', 'mode="closed">')</script><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
 <object data="data:text/html,hi"></object>
 <script>
 const C = "%(CHILD)s";
@@ -87,6 +91,49 @@ setTimeout(() => {
 esc = lambda s: s.replace("&", "&amp;").replace('"', "&quot;")
 ATTACK = ATTACK % {"CHILD": CHILD.replace('"', '\\"'), "CHILD_ESC": esc(CHILD.replace("<\\/script>", "</script>"))}
 
+# page code that swaps what harden.js calls while it runs
+TAMPER = r"""<!doctype html><html><head><title>tamper</title></head><body>
+<pre id=out>running</pre>
+<script>
+const C = "%(CHILD)s";
+const mk = () => { const f = document.createElement('iframe'); f.srcdoc = C; return f; };
+const IF = '<iframe srcdoc="' + C.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"></iframe>';
+const log = []; addEventListener('message', e => { if (typeof e.data === 'string') log.push(e.data); });
+const res = {};
+const t = (name, fn) => { try { fn(); res[name] = 'ok'; } catch (e) { res[name] = 'threw ' + e.name; } };
+// an index setter on Array.prototype: a div is read back for the sweep, a frame for the insert
+t('arrayIndex', () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const f = mk(), d = document.createElement('div'); let n = 0;
+  Object.defineProperty(Array.prototype, '0', { configurable: true, set() {}, get() { return ++n === 2 ? f : d; } });
+  try { host.attachShadow({ mode: 'closed' }).appendChild(d); } finally { delete Array.prototype[0]; }
+});
+const nl = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length');
+// a NodeList length of 0, so the sweep of an inserted subtree finds nothing
+// (DOMParser builds the subtree: appendChild would already drop the frame).
+// Later backstops would still remove the frame: check it never got in.
+t('nodeListLength', () => {
+  const d = new DOMParser().parseFromString('<div>' + IF + '</div>', 'text/html').body.firstChild;
+  const f = d.querySelector('iframe');
+  Object.defineProperty(NodeList.prototype, 'length', { configurable: true, get() { return 0; } });
+  document.body.appendChild(document.adoptNode(d));
+  res.nodeListInDoc = f.isConnected;
+});
+t('regExp', () => {
+  RegExp.prototype.exec = function () { return null; };
+  RegExp.prototype[Symbol.replace] = function (s) { return String(s); };
+  document.body.appendChild(mk());
+  const d = document.createElement('div'); document.body.appendChild(d); d.innerHTML = IF;
+});
+setTimeout(() => {
+  Object.defineProperty(NodeList.prototype, 'length', nl);
+  res.frames = window.length;
+  res.frameEls = document.querySelectorAll('iframe').length;
+  res.leaks = log.filter(x => x.startsWith('LEAK') || x.startsWith('childerr'));
+  document.getElementById('out').textContent = JSON.stringify(res);
+}, 4000);
+</script></body></html>""" % {"CHILD": CHILD.replace('"', '\\"')}
+
 NAV = """<!doctype html><html><head><title>nav</title><meta http-equiv="refresh" content="1;url=http://127.0.0.1:8896/meta"></head><body>
 <form id=f action="http://127.0.0.1:8896/form"><input name=q value=secret></form>
 <a id=l1 href="http://127.0.0.1:8893/clicked1">same-frame link</a>
@@ -102,6 +149,7 @@ setTimeout(() => { try { top.location = 'http://127.0.0.1:8896/top'; } catch (e)
 a_attack = tool("create", title="attack", html=ATTACK)["result"]["id"]
 # a fake <head> in a comment, so injecting after the first "<head>" would comment the hardening out
 a_hidden = tool("create", title="hidden", html=ATTACK.replace("<!doctype html>", "<!doctype html><!--<head>-->", 1))["result"]["id"]
+a_tamper = tool("create", title="tamper", html=TAMPER)["result"]["id"]
 a_nav = tool("create", title="nav", html=NAV)["result"]["id"]
 a_click = tool("create", title="click", html=NAV.replace("<meta http-equiv", "<meta data-x").replace("setTimeout(", "void(") )["result"]["id"]
 
@@ -130,6 +178,13 @@ with sync_playwright() as p:
             check(r.get("alertMs", 9999) < 500, tag + ": alert/confirm don't block")
             errs = [k for k, v in r.items() if isinstance(v, str) and v.startswith("threw")]
             print("   attempts that threw (fine either way):", errs)
+
+        pg.goto(BASE + "/a/" + a_tamper)
+        fr = pg.frame_locator("#frame")
+        out = wait_for(lambda: (lambda t: t if t.startswith("{") else None)(fr.locator("#out").inner_text()), 12)
+        r = json.loads(out) if out else {}
+        check(r.get("leaks") == [] and r.get("frames") == 0 and r.get("frameEls") == 0 and r.get("nodeListInDoc") is False,
+              engine + ": page code that swaps Array, NodeList and RegExp internals gets no frame: " + str(r))
 
         for view in ["", "/raw"]:
             c0 = conns()

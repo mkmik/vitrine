@@ -18,14 +18,23 @@ import (
 	"unicode"
 )
 
-var doctypeRE = regexp.MustCompile(`(?i)^\s*<!doctype[^>]*>`)
+var (
+	doctypeRE = regexp.MustCompile(`(?i)^\s*<!doctype[^>]*>`)
+	// harden.js renames these the same way in HTML that page code parses
+	dsdRE = regexp.MustCompile(`(?i)(shadowroot)(mode|delegatesfocus|clonable|serializable)`)
+)
 
 // injectRuntime puts the runtime first in the page, so the page's own markup
 // can't hide it: a <head> found by search could sit inside a comment, a
 // <script> string or a <textarea>, and the runtime would never run. Only a
 // leading doctype goes before it (keeping standards mode); a doctype ends at
 // its first '>', so nothing in it can open a comment.
+//
+// It also turns off declarative shadow roots in the page's own markup: the
+// parser builds them before any script runs, and a closed one hides a frame
+// from harden.js's sweeps. A <template shadowrootmode> stays a plain template.
 func injectRuntime(html, script string) string {
+	html = dsdRE.ReplaceAllString(html, "${1}_${2}")
 	tag := "<script>" + script + "</script>"
 	n := 0
 	if loc := doctypeRE.FindStringIndex(html); loc != nil {

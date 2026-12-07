@@ -15,7 +15,7 @@
   'use strict';
   var W = window, D = document, PARENT = W.parent;
   var apply = Reflect.apply, getDesc = Object.getOwnPropertyDescriptor, defProp = Object.defineProperty;
-  var test = RegExp.prototype.test, push = Array.prototype.push, strReplace = String.prototype.replace;
+  var test = RegExp.prototype.test, strReplace = String.prototype.replace;
   var EP = Element.prototype, NP = Node.prototype, DP = Document.prototype, FP = DocumentFragment.prototype;
   var SRP = W.ShadowRoot ? ShadowRoot.prototype : null;
   var qsaE = EP.querySelectorAll, qsaD = DP.querySelectorAll, qsaF = FP.querySelectorAll;
@@ -24,6 +24,19 @@
   var lenDesc = getDesc(W, 'length'), winLen = lenDesc && lenDesc.get;
   var framed = PARENT !== W;
   var URL_ = W.URL, stopNow = Event.prototype.stopImmediatePropagation, evTarget = getDesc(Event.prototype, 'target').get;
+  var Str = String, nlLen = getDesc(NodeList.prototype, 'length').get, moObserve = MutationObserver.prototype.observe;
+  var rxExec = RegExp.prototype.exec, rxReplace = RegExp.prototype[Symbol.replace], symReplace = Symbol.replace;
+  // test and replace look up exec, Symbol.replace and the flags on the regex
+  // each time, and page code can swap those on RegExp.prototype: ours own them
+  function rx(src, flags) {
+    var r = new RegExp(src, flags || '');
+    defProp(r, 'exec', { value: rxExec }); defProp(r, symReplace, { value: rxReplace });
+    defProp(r, 'flags', { value: r.flags }); defProp(r, 'global', { value: r.global });
+    defProp(r, 'unicode', { value: r.unicode }); defProp(r, 'unicodeSets', { value: !!r.unicodeSets });
+    return r;
+  }
+  // push and a[i] = v call a setter page code can put on Array.prototype
+  function put(a, v) { defProp(a, a.length, { value: v, writable: true, enumerable: true, configurable: true }); }
   function re(r, s) { return apply(test, r, [s]); }
   function frames() { return winLen ? apply(winLen, W, []) : 0; }
 
@@ -35,14 +48,18 @@
   // 2. child frames and network hints
   // localName, not tagName: createElementNS(xhtml, 'x:iframe') is an iframe whose tagName is X:IFRAME
   var NAMES = ['iframe', 'frame', 'frameset', 'object', 'embed', 'portal', 'fencedframe'];
-  var FRAME = new RegExp('^(' + NAMES.join('|') + ')$');
+  var FRAME = rx('^(' + NAMES.join('|') + ')$');
   // an html start tag that would make a frame, and (document.write only) the
   // start of one cut off at the end of a chunk, finished by the next write
-  var FRAMETAG = new RegExp('<(?=(' + NAMES.join('|') + ')([\\s/>]|$))', 'gi');
-  var prefixes = [];
-  NAMES.forEach(function (n) { for (var i = 1; i < n.length; i++) prefixes.push(n.slice(0, i)); });
-  var FRAMETAIL = new RegExp('<(?=(' + prefixes.join('|') + ')?$)', 'i');
-  var HINT = /(^|\s)(dns-prefetch|preconnect|prefetch|prerender)(\s|$)/i;
+  var FRAMETAG = rx('<(?=(' + NAMES.join('|') + ')([\\s/>]|$))', 'gi');
+  function prefixesOf(names) {
+    var p = [];
+    names.forEach(function (n) { for (var i = 1; i < n.length; i++) p.push(n.slice(0, i)); });
+    return p.join('|');
+  }
+  var FRAMETAIL = rx('<(?=(' + prefixesOf(NAMES) + ')?$)', 'i');
+  var HINT = rx('(^|\\s)(dns-prefetch|preconnect|prefetch|prerender)(\\s|$)', 'i');
+  var JSURL = rx('^\\s*javascript:', 'i');
   var SEL = 'iframe,frame,frameset,object,embed,portal,fencedframe,link[rel]';
   var shadows = [];
   function bad(el) {
@@ -52,7 +69,7 @@
   }
   function typeOf(n) { try { return apply(nodeType, n, []); } catch (e) { return 0; } }
   // `<iframe` -> `&lt;iframe`: text where a tag was, the same value inside an attribute
-  function defang(s) { return s == null ? s : apply(strReplace, String(s), [FRAMETAG, '&lt;']); }
+  function defang(s) { return s == null ? s : apply(strReplace, Str(s), [FRAMETAG, '&lt;']); }
   // false if n is itself a frame; otherwise strips frames out of it
   function clean(n) {
     var t = typeOf(n);
@@ -70,7 +87,7 @@
         if (html) a = defang(a);
         else if (!clean(a)) { if (at < 0) continue; return null; }
       }
-      apply(push, out, [a]);
+      put(out, a);
     }
     return out;
   }
@@ -81,7 +98,7 @@
     else if (t === 9) list = apply(qsaD, root, [SEL]);
     else if (t === 11) list = apply(qsaF, root, [SEL]);
     else return;
-    for (var i = 0; i < list.length; i++) if (bad(list[i])) apply(removeEl, list[i], []);
+    for (var i = 0, n = apply(nlLen, list, []); i < n; i++) if (bad(list[i])) apply(removeEl, list[i], []);
   }
   function sweepAll() {
     sweepIn(D);
@@ -100,7 +117,7 @@
     for (var i = 0; i < args.length; i++) {
       var a = args[i];
       var t = typeOf(a);
-      if (t) apply(push, out, [t === 11 ? base : a]);
+      if (t) put(out, t === 11 ? base : a);
     }
     return out;
   }
@@ -160,14 +177,24 @@
   if (W.HTMLSelectElement) wrapFn(HTMLSelectElement.prototype, 'add', T.self, 0, N);
   if (W.HTMLOptionsCollection) wrapFn(HTMLOptionsCollection.prototype, 'add', T.doc, 0, N);
   // declarative shadow DOM would hide frames in closed shadow roots: parse without it
-  // (and no frame tags, as for innerHTML)
-  function noDSD(s) { return defang(apply(strReplace, String(s), [/shadowroot(mode|delegatesfocus|clonable|serializable)/gi, 'data-x-$1'])); }
+  // (and no frame tags, as for innerHTML). The server does the same rename to
+  // the page's own markup; `_` keeps a script's template.shadowRootMode valid JS.
+  var DSD = ['shadowrootmode', 'shadowrootdelegatesfocus', 'shadowrootclonable', 'shadowrootserializable'];
+  var DSDNAME = rx('(shadowroot)(mode|delegatesfocus|clonable|serializable)', 'gi');
+  function noDSD(s) { return defang(apply(strReplace, Str(s), [DSDNAME, '$1_$2'])); }
+  // (document.write only) the start of such a name cut off at the end of what
+  // is written, which the next write or the page's own markup after the
+  // script would finish: a space ends the name there
+  var DSDTAIL = rx('(^|[\\s/"\'])(' + prefixesOf(DSD) + ')$', 'i');
   ['write', 'writeln'].forEach(function (n) {
     var f = DP[n];
     DP[n] = function () {
-      var a = [];
-      for (var i = 0; i < arguments.length; i++) apply(push, a, [apply(strReplace, noDSD(arguments[i]), [FRAMETAIL, '&lt;'])]);
-      try { return apply(f, this, a); } finally { sweepAll(); finish([this]); }
+      // one string, so no name or tag is split across arguments
+      var s = '';
+      for (var i = 0; i < arguments.length; i++) s += Str(arguments[i]);
+      s = apply(strReplace, noDSD(s), [FRAMETAIL, '&lt;']);
+      if (re(DSDTAIL, s)) s += ' ';
+      try { return apply(f, this, [s]); } finally { sweepAll(); finish([this]); }
     };
   });
   [EP, SRP].forEach(function (p) {
@@ -180,7 +207,11 @@
   }
   // parser-inserted markup and anything missed: a microtask later, which is
   // still before the next script runs and before a frame can load
-  var OBS = { childList: true, subtree: true, attributes: true, attributeFilter: ['rel'] };
+  // observe() reads attributeFilter with the array iterator, which page code
+  // can swap: this one owns its iterator (used when a shadow root is attached)
+  var REL = {};
+  REL[Symbol.iterator] = function () { var done = false; return { next: function () { var r = done ? { done: true } : { value: 'rel', done: false }; done = true; return r; } }; };
+  var OBS = { childList: true, subtree: true, attributes: true, attributeFilter: REL };
   var mo = new MutationObserver(sweepAll);
   mo.observe(D, OBS);
   // a frame the parser inserts fires load right away in some engines, before
@@ -193,15 +224,15 @@
   var attach = EP.attachShadow;
   EP.attachShadow = function () {
     var r = apply(attach, this, arguments);
-    apply(push, shadows, [r]);
-    try { mo.observe(r, OBS); } catch (e) { }
+    put(shadows, r);
+    try { apply(moObserve, mo, [r, OBS]); } catch (e) { }
     return r;
   };
 
   // 3. links and window.open go through the shell
   function openOut(url) {
     var u;
-    try { u = new URL_(String(url), D.baseURI); } catch (e) { return; }
+    try { u = new URL_(Str(url), D.baseURI); } catch (e) { return; }
     if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'mailto:') return;
     if (framed) { try { PARENT.postMessage({ __vitrine_open: 1, url: u.href }, '*'); } catch (e) { } }
     else W.location.assign(u.href);
@@ -212,7 +243,7 @@
     var a = apply(closest, e.target, ['a[href]']);
     if (!a) return;
     var href = apply(getAttr, a, ['href']);
-    if (!href || href.charAt(0) === '#' || re(/^\s*javascript:/i, href)) return;
+    if (!href || href.charAt(0) === '#' || re(JSURL, href)) return;
     e.preventDefault();
     openOut(a.href);
   });
