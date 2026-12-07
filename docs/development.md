@@ -7,6 +7,9 @@
 | `store.go` | SQLite schema, users, sessions, tokens, artifacts, versions (gzip), FTS5 search, grants |
 | `access.go` | sharing levels, capability declarations, db access rules (`{self}`, `data/users/<id>`) |
 | `docdb.go` | the `db` document store: paths, queries, set/update/delete, ifVersion, leases |
+| `comments.go` | comments on documents: store, API, and placing a thread on a version's page |
+| `anchor.go` | how one version's markdown became the next (a delta, worked out once and kept), and carrying a thread's span through it; see `docs/comments.md` |
+| `doctext.go` | a document page's text as the page reads it, and the markdown each character came from |
 | `hub.go` | WebSocket hub: head changes, db snapshots, rooms/presence |
 | `ai.go` | `sample` proxy to an Anthropic Messages gateway (exe.dev LLM integration) |
 | `mcp.go` | MCP server (streamable HTTP, JSON responses) + the same tools at `/api/v1/tools/<name>` |
@@ -17,6 +20,7 @@
 | `auth.go` | pluggable browser sign-in: exedev, oidc, proxy (headers or signed JWT), dev; trusted proxies and client addresses |
 | `views.go` | shell page, sandboxed frame/raw content with CSP, UI API |
 | `guide.go` | the `guide` tool's docs for agents |
+| `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
 | `web/runtime.js` | injected into every artifact: `window.claude.use()` talking to the shell over postMessage |
 | `web/static/shell.js` | viewer chrome, live reload, history, share, and the bridge to the WebSocket |
 
@@ -27,6 +31,7 @@
   `/a/<id>/raw` bare page (no runtime), `/c/<id>/<n>` frame content (sandboxed, opaque origin; `?vy=<px>` opens it scrolled down),
   `/a/<id>/thumb` uploaded thumbnail image
 - `/?folder=<id>` one of the viewer's folders; `/api/folders` lists, creates, renames, deletes them, `/api/artifacts/<id>/folder` files an artifact
+- `/api/artifacts/<id>/comments` lists a document's comments (`?v=<n>`: placed in version n), adds one; `/comments/<cid>` resolves or reopens a thread, or changes a comment's words (POST), or deletes one
 - `/mcp` MCP; `/.well-known/oauth-*`, `/oauth/*` OAuth for MCP clients
 - `/` index + search, `/settings` connect agents and personal tokens
 

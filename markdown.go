@@ -11,6 +11,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
 	ghtml "github.com/yuin/goldmark/renderer/html"
 )
 
@@ -27,11 +28,17 @@ func validKind(k string) bool { return k == kindHTML || k == kindMarkdown }
 // allowlist sanitizer: formatting tags (details, kbd, sub, mark...) survive;
 // script, style, link, meta, iframe, form and event handlers do not. The page
 // CSP (renderer's nonce only) is a second wall behind it.
-var mdEngine = goldmark.New(
-	goldmark.WithExtensions(extension.GFM, extension.Footnote, extension.DefinitionList),
-	goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-	goldmark.WithRendererOptions(ghtml.WithUnsafe()),
-)
+var mdEngine = newMarkdown()
+
+// newMarkdown is vitrine's markdown, with extra renderer options (doctext.go
+// renders the same documents with source marks).
+func newMarkdown(extra ...renderer.Option) goldmark.Markdown {
+	return goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.Footnote, extension.DefinitionList),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		goldmark.WithRendererOptions(append([]renderer.Option{ghtml.WithUnsafe()}, extra...)...),
+	)
+}
 
 var mdPolicy = sync.OnceValue(func() *bluemonday.Policy {
 	p := bluemonday.UGCPolicy()
@@ -61,12 +68,18 @@ var mdAssets = sync.OnceValues(func() (string, string) {
 	return string(css), strings.ReplaceAll(string(js), "</script", "<\\/script")
 })
 
-// markdownPage wraps rendered markdown in vitrine's document page.
-func markdownPage(title, src, nonce string) string {
+// markdownBody is what a document page shows in its #doc.
+func markdownBody(src string) string {
 	body, err := renderMarkdown(src)
 	if err != nil {
 		body = "<pre>" + html.EscapeString(src) + "</pre>"
 	}
+	return body
+}
+
+// markdownPage wraps rendered markdown in vitrine's document page.
+func markdownPage(title, src, nonce string) string {
+	body := markdownBody(src)
 	css, js := mdAssets()
 	var b strings.Builder
 	b.Grow(len(body) + len(css) + len(js) + 512)
