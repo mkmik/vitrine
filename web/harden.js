@@ -32,7 +32,6 @@
     var r = new RegExp(src, flags || '');
     defProp(r, 'exec', { value: rxExec }); defProp(r, symReplace, { value: rxReplace });
     defProp(r, 'flags', { value: r.flags }); defProp(r, 'global', { value: r.global });
-    defProp(r, 'unicode', { value: r.unicode }); defProp(r, 'unicodeSets', { value: !!r.unicodeSets });
     return r;
   }
   // push and a[i] = v call a setter page code can put on Array.prototype
@@ -80,8 +79,15 @@
   // the arguments to insert with: html defanged, frames dropped (only the one at
   // `at`, or any when at < 0); null when the one node to insert is a frame
   function prep(args, at, html) {
-    var out = [];
-    for (var i = 0; i < args.length; i++) {
+    var out = [], i;
+    // append(node, x) converts x to a string, which can run page code: do that
+    // first, so nothing runs between checking a node and inserting it
+    if (at < 0 && !html) {
+      var src = [];
+      for (i = 0; i < args.length; i++) put(src, typeOf(args[i]) ? args[i] : Str(args[i]));
+      args = src;
+    }
+    for (i = 0; i < args.length; i++) {
       var a = args[i];
       if (at < 0 || i === at) {
         if (html) a = defang(a);
@@ -165,7 +171,6 @@
   });
   wrapFn(EP, 'insertAdjacentElement', T.parent, 1, N);
   wrapFn(EP, 'insertAdjacentHTML', T.parent, 1, H);
-  wrapFn(EP, 'setHTML', T.self, 0, H); wrapFn(SRP, 'setHTML', T.self, 0, H);
   wrapSet(EP, 'innerHTML', T.self, H); wrapSet(EP, 'outerHTML', T.parent, H); wrapSet(SRP, 'innerHTML', T.self, H);
   wrapFn(EP, 'setAttribute', T.self, null); wrapFn(EP, 'setAttributeNS', T.self, null); wrapFn(EP, 'toggleAttribute', T.self, null);
   if (W.HTMLLinkElement) wrapSet(HTMLLinkElement.prototype, 'rel', T.self, N);
@@ -178,13 +183,15 @@
   if (W.HTMLOptionsCollection) wrapFn(HTMLOptionsCollection.prototype, 'add', T.doc, 0, N);
   // declarative shadow DOM would hide frames in closed shadow roots: parse without it
   // (and no frame tags, as for innerHTML). The server does the same rename to
-  // the page's own markup; `_` keeps a script's template.shadowRootMode valid JS.
+  // the page's own markup; `_` keeps a script's template.shadowRootMode valid
+  // JS (it reads undefined).
   var DSD = ['shadowrootmode', 'shadowrootdelegatesfocus', 'shadowrootclonable', 'shadowrootserializable'];
   var DSDNAME = rx('(shadowroot)(mode|delegatesfocus|clonable|serializable)', 'gi');
   function noDSD(s) { return defang(apply(strReplace, Str(s), [DSDNAME, '$1_$2'])); }
   // (document.write only) the start of such a name cut off at the end of what
   // is written, which the next write or the page's own markup after the
-  // script would finish: a space ends the name there
+  // script would finish: a space ends the name there. We can't tell a tag from
+  // text here, so text that ends in "s", "sh" ... "shadow" gets the space too.
   var DSDTAIL = rx('(^|[\\s/"\'])(' + prefixesOf(DSD) + ')$', 'i');
   ['write', 'writeln'].forEach(function (n) {
     var f = DP[n];
@@ -193,13 +200,32 @@
       var s = '';
       for (var i = 0; i < arguments.length; i++) s += Str(arguments[i]);
       s = apply(strReplace, noDSD(s), [FRAMETAIL, '&lt;']);
-      if (re(DSDTAIL, s)) s += ' ';
+      if (n === 'write' && re(DSDTAIL, s)) s += ' ';
       try { return apply(f, this, [s]); } finally { sweepAll(); finish([this]); }
     };
   });
+  // markup methods that parse declarative shadow DOM (setHTMLUnsafe, and
+  // Chromium's appendHTMLUnsafe, beforeHTMLUnsafe...; their sanitized twins
+  // too, harmlessly) get their markup through noDSD. Any other *HTMLUnsafe
+  // method is removed: streamAppendHTMLUnsafe and the like take chunks, which
+  // could split a name or a tag, and new ones should not slip through.
+  var HTMLFN = rx('^(set|append|prepend|before|after|replaceWith)HTML(Unsafe)?$');
+  var UNSAFE = rx('HTMLUnsafe');
   [EP, SRP].forEach(function (p) {
-    var f = p && p.setHTMLUnsafe;
-    if (f) p.setHTMLUnsafe = function (s) { try { return apply(f, this, [noDSD(s)]); } finally { finish([this]); } };
+    if (p) Object.getOwnPropertyNames(p).forEach(function (n) {
+      var d = getDesc(p, n);
+      if (!d || typeof d.value !== 'function') return;
+      // (a delete that throws must not stop the rest of this script)
+      if (!re(HTMLFN, n)) { if (re(UNSAFE, n)) { try { delete p[n]; } catch (e) { } } return; }
+      var f = d.value;
+      d.value = function () {
+        var a = [];
+        for (var i = 0; i < arguments.length; i++) put(a, i ? arguments[i] : noDSD(arguments[i]));
+        var targets = [parentOf(this)];
+        try { return apply(f, this, a); } finally { finish(targets); }
+      };
+      defProp(p, n, d);
+    });
   });
   if (Document.parseHTMLUnsafe) {
     var parse = Document.parseHTMLUnsafe;
@@ -210,7 +236,7 @@
   // observe() reads attributeFilter with the array iterator, which page code
   // can swap: this one owns its iterator (used when a shadow root is attached)
   var REL = {};
-  REL[Symbol.iterator] = function () { var done = false; return { next: function () { var r = done ? { done: true } : { value: 'rel', done: false }; done = true; return r; } }; };
+  REL[Symbol.iterator] = function () { var i = 0; return { next: function () { return i++ ? { done: true } : { value: 'rel', done: false }; } }; };
   var OBS = { childList: true, subtree: true, attributes: true, attributeFilter: REL };
   var mo = new MutationObserver(sweepAll);
   mo.observe(D, OBS);

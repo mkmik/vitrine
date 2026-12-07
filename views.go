@@ -31,8 +31,10 @@ var (
 // its first '>', so nothing in it can open a comment.
 //
 // It also turns off declarative shadow roots in the page's own markup: the
-// parser builds them before any script runs, and a closed one hides a frame
-// from harden.js's sweeps. A <template shadowrootmode> stays a plain template.
+// parser attaches them itself, without attachShadow, so harden.js never sees
+// the root, and a frame in a closed one can't be reached. A <template
+// shadowrootmode> stays a plain template. The runtime is added after the
+// rename: harden.js spells these names itself.
 func injectRuntime(html, script string) string {
 	html = dsdRE.ReplaceAllString(html, "${1}_${2}")
 	tag := "<script>" + script + "</script>"

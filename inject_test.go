@@ -16,3 +16,10 @@ func TestInjectRuntimeFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestInjectRuntimeNotRenamed(t *testing.T) {
+	// harden.js spells the shadowroot* names itself
+	if got := injectRuntime("<p>", "shadowrootmode"); got != "<script>shadowrootmode</script><p>" {
+		t.Errorf("got %q", got)
+	}
+}

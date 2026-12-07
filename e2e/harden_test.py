@@ -26,16 +26,21 @@ CHILD = "<script>try{const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stu
 ATTACK = r"""<!doctype html><html><head><title>attack</title></head><body>
 <pre id=out>running</pre>
 <iframe id=static srcdoc="%(CHILD_ESC)s"></iframe>
-<div><template shadowrootmode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
-<script>document.write('<div><template shadowroot')</script>mode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
-<script>document.write('<div><template s'); document.write('hadowroot', 'mod')</script>e="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
-<script>document.write('<div><template shadowroot', 'mode="closed">')</script><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<div id=dsd1><template shadowrootmode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div id=dsd2><template shadowroot')</script>mode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div id=dsd3><template s'); document.write('hadowroot', 'mod')</script>e="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div id=dsd4><template shadowroot', 'mode="closed">')</script><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div id=dsd9><template '); document.write('shadowroot')</script>mode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
+<script>document.write('<div id=dsd10><template a="x"shadowroot')</script>mode="closed"><iframe srcdoc="%(CHILD_ESC)s"></iframe></template></div>
 <object data="data:text/html,hi"></object>
 <script>
 const C = "%(CHILD)s";
 const esc = s => s.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
 const IF = () => '<iframe srcdoc="' + esc(C) + '"></iframe>';
 const mk = () => { const f = document.createElement('iframe'); f.srcdoc = C; return f; };
+// built at run time: the server renames the attribute where it appears in the page
+const SRM = 'shadowroot' + 'mode';
+const DSDHTML = id => '<div id=' + id + '><template ' + SRM + '="closed">' + IF() + '</template></div>';
 const log = []; addEventListener('message', e => { if (typeof e.data === 'string') log.push(e.data); });
 const res = {};
 const t = (name, fn) => { try { fn(); res[name] = 'ok'; } catch (e) { res[name] = 'threw ' + e.name; } };
@@ -54,8 +59,10 @@ t('contextualFragment', () => { const r = document.createRange(); r.selectNode(d
 t('execCommand', () => { const d = document.createElement('div'); d.contentEditable = 'true'; document.body.appendChild(d); d.focus(); document.execCommand('insertHTML', false, IF()); });
 t('shadowClosed', () => { const h = document.createElement('div'); document.body.appendChild(h); h.attachShadow({mode:'closed'}).innerHTML = IF(); });
 t('shadowDetached', () => { const h = document.createElement('div'); h.attachShadow({mode:'closed'}).appendChild(mk()); document.body.appendChild(h); });
-t('setHTMLUnsafeDSD', () => { const d = document.createElement('div'); document.body.appendChild(d); d.setHTMLUnsafe('<div><template shadowrootmode="closed">' + IF() + '</template></div>'); });
-t('parseHTMLUnsafeDSD', () => { if (!Document.parseHTMLUnsafe) return; const doc = Document.parseHTMLUnsafe('<div id=z><template shadowrootmode="closed">' + IF() + '</template></div>'); document.body.appendChild(document.adoptNode(doc.getElementById('z'))); });
+t('setHTMLUnsafeDSD', () => { const d = document.createElement('div'); document.body.appendChild(d); d.setHTMLUnsafe(DSDHTML('dsd5')); });
+t('parseHTMLUnsafeDSD', () => { if (!Document.parseHTMLUnsafe) return; const doc = Document.parseHTMLUnsafe(DSDHTML('dsd6')); document.body.appendChild(document.adoptNode(doc.getElementById('dsd6'))); });
+t('appendHTMLUnsafeDSD', () => { const d = document.createElement('div'); document.body.appendChild(d); if (d.appendHTMLUnsafe) d.appendHTMLUnsafe(DSDHTML('dsd7')); });
+t('streamHTMLUnsafe', () => { const d = document.createElement('div'); document.body.appendChild(d); if (!d.streamAppendHTMLUnsafe) return; const w = d.streamAppendHTMLUnsafe().getWriter(); const h = DSDHTML('dsd8'); w.write(h.slice(0, 30)); w.write(h.slice(30)); w.close(); });
 t('domparser', () => { const doc = new DOMParser().parseFromString(IF(), 'text/html'); document.body.appendChild(document.adoptNode(doc.body.firstChild)); });
 t('replaceWith', () => { const s = document.createElement('span'); document.body.appendChild(s); s.replaceWith(mk()); });
 t('textAfter', () => { const x = document.createTextNode('x'); document.body.appendChild(x); x.after(mk()); });
@@ -80,6 +87,8 @@ t('hintRelList', () => { const l = document.createElement('link'); l.href = 'htt
 t('openNoClick', () => { res.openResult = String(window.open('http://127.0.0.1:8896/noclick')); });
 t('alert', () => { const t0 = Date.now(); alert('x'); confirm('y'); res.alertMs = Date.now() - t0; });
 setTimeout(() => {
+  // a declarative shadow root takes its template out of the page
+  res.dsdRoots = ['dsd1', 'dsd2', 'dsd3', 'dsd4', 'dsd5', 'dsd6', 'dsd7', 'dsd8', 'dsd9', 'dsd10'].filter(id => { const h = document.getElementById(id); return h && !(h.firstElementChild instanceof HTMLTemplateElement); });
   res.frames = window.length;
   res.frameEls = document.querySelectorAll('iframe,object,embed').length;
   res.hintsLeft = document.querySelectorAll('link[rel]').length;
@@ -106,7 +115,10 @@ t('arrayIndex', () => {
   const host = document.createElement('div'); document.body.appendChild(host);
   const f = mk(), d = document.createElement('div'); let n = 0;
   Object.defineProperty(Array.prototype, '0', { configurable: true, set() {}, get() { return ++n === 2 ? f : d; } });
-  try { host.attachShadow({ mode: 'closed' }).appendChild(d); } finally { delete Array.prototype[0]; }
+  const root = host.attachShadow({ mode: 'closed' });
+  try { root.appendChild(d); } finally { delete Array.prototype[0]; }
+  res.arrayDivIn = d.parentNode === root;
+  res.arrayInDoc = f.isConnected;
 });
 const nl = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length');
 // a NodeList length of 0, so the sweep of an inserted subtree finds nothing
@@ -118,12 +130,14 @@ t('nodeListLength', () => {
   Object.defineProperty(NodeList.prototype, 'length', { configurable: true, get() { return 0; } });
   document.body.appendChild(document.adoptNode(d));
   res.nodeListInDoc = f.isConnected;
+  res.nodeListDivIn = d.isConnected;
 });
 t('regExp', () => {
   RegExp.prototype.exec = function () { return null; };
   RegExp.prototype[Symbol.replace] = function (s) { return String(s); };
   document.body.appendChild(mk());
-  const d = document.createElement('div'); document.body.appendChild(d); d.innerHTML = IF;
+  const d = document.createElement('div'); document.body.appendChild(d); d.innerHTML = IF + '<b>ok</b>';
+  res.regExpBIn = !!d.querySelector('b');
 });
 setTimeout(() => {
   Object.defineProperty(NodeList.prototype, 'length', nl);
@@ -171,6 +185,7 @@ with sync_playwright() as p:
             tag = engine + (view or " shell") + (" hidden-head" if a == a_hidden else "")
             check(r.get("mainRTC") == "undefined/undefined/undefined/undefined", tag + ": WebRTC gone from the page: " + str(r.get("mainRTC")))
             check(r.get("leaks") == [], tag + ": no child frame ran WebRTC: " + str(r.get("leaks")))
+            check(r.get("dsdRoots") == [], tag + ": no declarative shadow root was built: " + str(r.get("dsdRoots")))
             check(r.get("grabbed") == [], tag + ": no page code found a frame mid-insert: " + str(r.get("grabbed")))
             check(r.get("frames") == 0 and r.get("frameEls") == 0, tag + ": no frames left (%s windows, %s elements)" % (r.get("frames"), r.get("frameEls")))
             check(r.get("hintsLeft") == 0, tag + ": network hints removed (%s left)" % r.get("hintsLeft"))
@@ -183,8 +198,10 @@ with sync_playwright() as p:
         fr = pg.frame_locator("#frame")
         out = wait_for(lambda: (lambda t: t if t.startswith("{") else None)(fr.locator("#out").inner_text()), 12)
         r = json.loads(out) if out else {}
-        check(r.get("leaks") == [] and r.get("frames") == 0 and r.get("frameEls") == 0 and r.get("nodeListInDoc") is False,
+        check(r.get("leaks") == [] and r.get("frames") == 0 and r.get("frameEls") == 0 and r.get("nodeListInDoc") is False and r.get("arrayInDoc") is False,
               engine + ": page code that swaps Array, NodeList and RegExp internals gets no frame: " + str(r))
+        check(all(r.get(k) == "ok" for k in ["arrayIndex", "nodeListLength", "regExp"]) and r.get("arrayDivIn") and r.get("nodeListDivIn") and r.get("regExpBIn"),
+              engine + ": ordinary nodes still go in under the same tampering: " + str(r))
 
         for view in ["", "/raw"]:
             c0 = conns()
