@@ -74,6 +74,30 @@ def run(engine):
     pg.locator(".tab", has_text="Yours").click()
     check(wait_for(lambda: pg.locator(".cell").count() == 6 and "owner=mine" in pg.url), "Yours tab lists artifacts in folders too")
     pg.locator(".tab", has_text="All").click()
+
+    # stars: from the list and from the viewer, then the Starred tab lists them from every folder
+    check(wait_for(lambda: pg.locator(".fcell").count() == 2), "back to all")
+    pg.locator(".tab", has_text="Starred").click()
+    check(wait_for(lambda: "starred=1" in pg.url and pg.locator(".empty", has_text="No starred").count() == 1), "Starred tab starts empty")
+    pg.locator(".tab", has_text="All").click()
+    c = loose().filter(has_text="Notes"); c.hover(); c.locator(".star").click()
+    check(wait_for(lambda: c.locator(".star.on").count() == 1), "star from the list")
+    sv = pg.context.new_page()
+    sv.goto(BASE + pg.locator(".fcell .card", has_text="Archive").get_attribute("href")) # one in a folder
+    inside = sv.locator(".cell:not(.fcell) .card").first
+    wait_for(lambda: inside.count() == 1)
+    sv.goto(BASE + inside.get_attribute("href"))
+    sv.locator("#starBtn").click()
+    check(wait_for(lambda: sv.locator("#starBtn.on").count() == 1), "star from the viewer")
+    sv.close()
+    pg.locator(".tab", has_text="Starred").click()
+    check(wait_for(lambda: pg.locator(".cell").count() == 2 and pg.locator(".fcell").count() == 0 and pg.locator(".star.on").count() == 2), "Starred tab: both, folders included")
+    pg.reload()
+    check(wait_for(lambda: pg.locator(".cell").count() == 2), "Starred tab from the URL")
+    for _ in range(2):
+        pg.locator(".star.on").first.click()
+    check(wait_for(lambda: pg.locator(".empty", has_text="No starred").count() == 1), "unstarring takes it off the tab")
+    pg.locator(".tab", has_text="All").click()
     pg.click("button[aria-label='Search']")
     pg.fill(".searchrow input", "walrus")
     check(wait_for(lambda: pg.locator(".cell").count() == 1 and "q=walrus" in pg.url), "search")

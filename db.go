@@ -250,6 +250,16 @@ CREATE INDEX folder_items_artifact ON folder_items(artifact_id);
 `,
 	// 4: thumbnails the viewer takes by itself
 	`ALTER TABLE thumbs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;`,
+	// 5: stars
+	`
+CREATE TABLE stars (
+  user_id TEXT COLLATE "C" NOT NULL,
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (user_id, artifact_id)
+);
+CREATE INDEX stars_artifact ON stars(artifact_id);
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"

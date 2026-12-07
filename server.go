@@ -119,6 +119,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/artifacts/{id}/duplicate", s.apiDuplicate)
 	mux.HandleFunc("POST /api/artifacts/{id}/thumb", s.apiThumb)
 	mux.HandleFunc("POST /api/artifacts/{id}/folder", s.apiFile)
+	mux.HandleFunc("POST /api/artifacts/{id}/star", s.apiStar)
 	mux.HandleFunc("DELETE /api/artifacts/{id}", s.apiDelete)
 	mux.HandleFunc("GET /api/folders", s.apiFolders)
 	mux.HandleFunc("POST /api/folders", s.apiFolderSave)
