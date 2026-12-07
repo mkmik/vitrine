@@ -14,6 +14,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,8 +27,12 @@ var (
 
 type Store struct {
 	db            *DB
-	requireSignIn bool // "public" grants reach only signed-in users
-	noPublic      bool // "public" grants reach nobody (public sharing is off)
+	requireSignIn bool       // "public" grants reach only signed-in users
+	noPublic      bool       // "public" grants reach nobody (public sharing is off)
+	workMu        sync.Mutex // one request at a time works out deltas and pages (comments.go)
+	pagesMu       sync.Mutex
+	pages         map[string]docMap // the pages of versions read last (comments.go)
+	pagesSize     int               // their characters
 }
 
 const sqlSchema = `
@@ -158,6 +163,28 @@ CREATE TABLE IF NOT EXISTS stars (
   PRIMARY KEY (user_id, artifact_id)
 );
 CREATE INDEX IF NOT EXISTS stars_artifact ON stars(artifact_id);
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  artifact_id TEXT NOT NULL,
+  parent_id TEXT NOT NULL DEFAULT '',
+  author_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  quote TEXT NOT NULL DEFAULT '',
+  src_start INTEGER NOT NULL DEFAULT 0, -- the words, in bytes of that version's markdown
+  src_end INTEGER NOT NULL DEFAULT 0,
+  resolved_at INTEGER NOT NULL DEFAULT 0,
+  edited_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comments_artifact ON comments(artifact_id, created_at);
+-- how each version's markdown became the next one's, worked out once (anchor.go)
+CREATE TABLE IF NOT EXISTS deltas (
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (artifact_id, version)
+);
 `
 
 // openStore opens the store named by VITRINE_DB: a postgres:// URL, or a
@@ -656,7 +683,7 @@ func (s *Store) deleteArtifact(id string) error {
 	defer tx.Rollback()
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
 		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
-		`DELETE FROM stars WHERE artifact_id=?`} {
+		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}

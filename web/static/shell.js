@@ -91,6 +91,7 @@
   function load(n) {
     state.shown = n;
     state.pendingHead = 0;
+    docReady = docBusy = false;
     // a refresh reopens where the reader was: documents at the same heading, pages at the same offset
     var at = '';
     if (mdPos && mdPos.y > 0) {
@@ -107,7 +108,7 @@
   $('auto').addEventListener('change', function (e) {
     auto = e.target.checked;
     try { localStorage.setItem('vitrine.auto', auto ? '1' : '0'); } catch (x) { }
-    if (auto && state.pendingHead) load(state.pendingHead);
+    if (auto && state.pendingHead && !docBusy) load(state.pendingHead); // else when the comment is done (onDoc)
     render();
   });
   $('reload').addEventListener('click', function () { load(state.follow ? state.head : state.shown); });
@@ -319,7 +320,11 @@
   document.querySelector('#history [data-close]').addEventListener('click', function () { $('history').hidden = true; });
 
   // share dialog
-  var LVNAME = { view: 'Viewer', interact: 'Interactor', edit: 'Editor' };
+  var INTERACT = A.kind === 'markdown' ? 'Commenter' : 'Interactor'; // on a document, interacting is commenting
+  if (A.kind === 'markdown') {
+    $('lvl').options[1].textContent = INTERACT;
+    $('lvlHint').textContent = 'Viewers only read the document; commenters can also read and add comments. A version other than “live” keeps showing that version, without comments.';
+  }
   var ICON = {
     lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
     org: 'M4 21V4h10v17M14 9h6v12M2 21h20M7 8h2M7 12h2M7 16h2',
@@ -362,7 +367,7 @@
       var email = g.audience.slice(6);
       people.appendChild(row(el('span', { class: 'avatar', text: initials(email.split('@')[0]) }), el('div', { text: email }), '', [
         g.level === 'edit' ? null : sel(verOpts(g.pinned), g.pinned || 0, function (v) { share(email, g.level, +v); }),
-        sel([['view', 'Viewer'], ['interact', 'Interactor'], ['edit', 'Editor'], ['none', 'Remove access']], g.level,
+        sel([['view', 'Viewer'], ['interact', INTERACT], ['edit', 'Editor'], ['none', 'Remove access']], g.level,
           function (l) { share(email, l, l === 'edit' ? 0 : g.pinned || 0); })
       ]));
     });
@@ -378,7 +383,7 @@
       (a ? share(a, lvl, cur && lvl !== 'edit' ? cur.pinned || 0 : 0) : Promise.resolve())
         .then(function () { return drop('users'); }).then(function () { return drop('link'); }).then(function () { return drop('public'); }).catch(function () { });
     };
-    var lvls = [['view', 'Viewer'], ['interact', 'Interactor']].concat(aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
+    var lvls = [['view', 'Viewer'], ['interact', INTERACT]].concat(aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
     var auds = [['', 'Restricted'], ['users', org], ['link', org + ' with the link']];
     if (boot.public_sharing) auds.push(['public', 'Anyone with the link']);
     else if (aud === 'public') { // made before public sharing was turned off: it opens nothing now
@@ -447,7 +452,9 @@
       }
       switch (m.ev) {
         case 'hello':
+          var back = !!state.peer;
           state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
+          if (back) loadNotes(); // back after a drop: changes may have been missed
           queue.splice(0).forEach(function (s) { ws.send(s); });
           if (m.head > state.head) onHead(m.head);
           render();
@@ -465,6 +472,9 @@
           break;
         case 'viewers':
           renderViewers(m.viewers || []);
+          break;
+        case 'comments':
+          loadNotes();
           break;
         case 'deleted':
           frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
@@ -501,7 +511,7 @@
   function onHead(n) {
     if (n > state.head) state.head = n;
     if (state.follow && state.head > state.shown) {
-      if (auto || phone.matches) load(state.head); else state.pendingHead = state.head;
+      if ((auto || phone.matches) && !docBusy) load(state.head); else state.pendingHead = state.head;
     }
     render();
   }
@@ -623,6 +633,7 @@
     var m = ev.data;
     if (m && m.__vitrine_md === 1) { if (typeof m.y === 'number') mdPos = m; return; }
     if (m && m.__vitrine_open === 1 && typeof m.url === 'string') { openOut(m.url); return; }
+    if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown') onDoc(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
     if (m.t === 'hello') {
       if (state.nonce === m.nonce) { if (helloInfoSent) answerHello(); return; }
@@ -659,6 +670,42 @@
       var c = samplesInFlight.get(gen + ':' + m.id); if (c) c.abort();
     }
   });
+
+  // ---------------- comments (documents) ----------------
+  // A document's frame draws its comments (web/md.js) but has no network:
+  // the threads, placed in the version it shows, and every change go
+  // through here. While someone writes a comment there, a new version waits.
+  // notesResolved: the reader asked to see resolved threads too (kept across versions).
+  var docReady = false, docBusy = false, notesSeq = 0, notesResolved = false;
+  function mayComment() { return A.kind === 'markdown' && !!boot.user && (LV[state.level] || 0) >= LV.interact && !state.pinned; }
+  function toDoc(m) { m.__vitrine_c = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
+  function loadNotes() {
+    if (!mayComment() || !docReady) return;
+    var n = state.shown, my = ++notesSeq; // only the latest answer counts
+    api('GET', '/api/artifacts/' + A.id + '/comments?v=' + n).then(function (j) {
+      if (my === notesSeq && n === state.shown && docReady) toDoc({ t: 'comments', list: j.comments, me: { id: boot.user.id, name: boot.user.name }, mod: LV[state.level] >= LV.edit, resolved: notesResolved });
+    }, function () { });
+  }
+  function onDoc(m) {
+    if (m.t === 'ready') { docReady = true; return loadNotes(); }
+    // the frame's window stays the same across versions: until the new one is
+    // ready, what comes is from the old one, about text no longer shown
+    if (!docReady) return;
+    if (m.t === 'busy') {
+      docBusy = !!m.on;
+      if (!docBusy && state.pendingHead && (auto || phone.matches)) load(state.pendingHead);
+      return;
+    }
+    if (m.t === 'show') { notesResolved = !!m.resolved; return; }
+    if (!mayComment() || typeof m.ref !== 'number') return;
+    var base = '/api/artifacts/' + A.id + '/comments', one = base + '/' + encodeURIComponent(String(m.id)), p;
+    if (m.t === 'add') p = api('POST', base, { body: m.body, parent: m.parent, version: state.shown, start: m.start, end: m.end, quote: m.quote });
+    else if (m.t === 'resolve' || m.t === 'reopen') p = api('POST', one, { resolved: m.t === 'resolve' });
+    else if (m.t === 'edit') p = api('POST', one, { body: m.body });
+    else if (m.t === 'delete') p = api('DELETE', one);
+    else return;
+    p.then(function (j) { toDoc({ t: 'done', ref: m.ref, comment: j.comment }); }, function (e) { toDoc({ t: 'done', ref: m.ref, error: e.message }); });
+  }
 
   var consentKey = 'vitrine.consent.' + A.id, consent = null, consentWait = null;
   try { consent = localStorage.getItem(consentKey); } catch (e) { }

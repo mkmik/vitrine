@@ -657,6 +657,7 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	src.setThumb(a.ID, 0, "image/png", []byte("\x89PNG\x00\xff"))
 	fo, _ := src.createFolder(u.ID, "Sea")
 	src.fileArtifact(u.ID, a.ID, fo.ID)
+	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "why?", Version: 1, Quote: "narwhal", Start: 4, End: 11}))
 
 	pgURL := pgDatabase(t)
 	pg, err := openStore(pgURL)
@@ -664,7 +665,7 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	defer pg.close()
 	n, err := migrateStore(src, pg)
 	must(t, err)
-	if n["versions"] != 3 || n["docs"] != 1 || n["tokens"] != 1 {
+	if n["versions"] != 3 || n["docs"] != 1 || n["tokens"] != 1 || n["comments"] != 1 {
 		t.Fatalf("counts: %v", n)
 	}
 	if _, err := migrateStore(src, pg); err == nil {
@@ -701,8 +702,10 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 		if !d.Exists || d.Data["n"].(float64) != 1 {
 			t.Fatalf("doc after copy: %+v", d)
 		}
+		if cs, _ := st.comments(m.ID); len(cs) != 1 || cs[0].Quote != "narwhal" || cs[0].End != 11 || cs[0].Author != "A" {
+			t.Fatalf("comments after copy: %+v", cs)
+		}
 	}
-	_ = m
 }
 
 func TestAutoThumb(t *testing.T) {

@@ -260,6 +260,31 @@ CREATE TABLE stars (
 );
 CREATE INDEX stars_artifact ON stars(artifact_id);
 `,
+	// 6: comments on documents
+	`
+CREATE TABLE comments (
+  id TEXT COLLATE "C" PRIMARY KEY,
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  parent_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+  author_id TEXT COLLATE "C" NOT NULL,
+  body TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  quote TEXT NOT NULL DEFAULT '',
+  src_start INTEGER NOT NULL DEFAULT 0, -- the words, in bytes of that version's markdown
+  src_end INTEGER NOT NULL DEFAULT 0,
+  resolved_at BIGINT NOT NULL DEFAULT 0,
+  edited_at BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX comments_artifact ON comments(artifact_id, created_at);
+-- how each version's markdown became the next one's, worked out once (anchor.go)
+CREATE TABLE deltas (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (artifact_id, version)
+);
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"

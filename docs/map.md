@@ -31,7 +31,7 @@ flowchart LR
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
 | Import HTML / markdown files | ✅ | `vitrinectl import` |
 | Multi-file artifacts | ⬜ | |
-| Comments | ⬜ | |
+| Comments | 🟡 | documents only: select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Not in MCP yet |
 | Version compaction | ⬜ | |
 
 ## Agents
