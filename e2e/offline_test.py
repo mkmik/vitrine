@@ -78,10 +78,13 @@ with sync_playwright() as p:
     c2.unroute("**/api/db/**")
     # sign-out clears the saved copies
     owner.goto(BASE + "/")
+    SNAPS = """new Promise(r => { const q = indexedDB.open('vitrine'); q.onsuccess = () => { const db = q.result;
+      if (!db.objectStoreNames.contains('snaps')) return r(0); const g = db.transaction('snaps').objectStore('snaps').count(); g.onsuccess = () => r(g.result); }; })"""
+    before = owner.evaluate(SNAPS)
     owner.click("button.avatar")
     owner.get_by_role("button", name="Sign out").click()
     time.sleep(1)
-    dbs = owner.evaluate("indexedDB.databases().then(d => d.map(x => x.name))")
-    check("vitrine" not in dbs, "sign-out deletes the saved snapshots")
+    n = owner.evaluate(SNAPS)
+    check(before > 0 and n == 0, "sign-out deletes the saved snapshots (the account's): %r -> %r" % (before, n))
     br.close()
 print("FAILS:", fails)

@@ -16,13 +16,17 @@ import (
 )
 
 // Artifact kinds. An html artifact is a page; a markdown artifact is a
-// document shown by vitrine's own fixed renderer.
+// document shown by vitrine's own fixed renderer; a live artifact (kindLive,
+// live.go) is a document people and agents edit together as it changes.
 const (
 	kindHTML     = "html"
 	kindMarkdown = "markdown"
 )
 
-func validKind(k string) bool { return k == kindHTML || k == kindMarkdown }
+func validKind(k string) bool { return k == kindHTML || k == kindMarkdown || k == kindLive }
+
+// isDoc reports a kind vitrine renders itself from markdown.
+func isDoc(k string) bool { return k == kindMarkdown || k == kindLive }
 
 // Raw HTML inside markdown is rendered, then everything goes through an
 // allowlist sanitizer: formatting tags (details, kbd, sub, mark...) survive;

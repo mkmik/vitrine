@@ -24,13 +24,14 @@ func guideText(topic string, cfg *Config) string {
 		"user":     guideUser,
 		"patterns": guidePatterns,
 		"markdown": guideMarkdown,
+		"live":     guideLive,
 	}
 	if topic == "" {
 		topic = "overview"
 	}
 	if topic == "all" {
 		var b strings.Builder
-		for _, k := range []string{"overview", "markdown", "page", "db", "room", "sample", "user", "patterns"} {
+		for _, k := range []string{"overview", "markdown", "live", "page", "db", "room", "sample", "user", "patterns"} {
 			b.WriteString(sections[k])
 			b.WriteString("\n\n")
 		}
@@ -39,14 +40,15 @@ func guideText(topic string, cfg *Config) string {
 	if t, ok := sections[topic]; ok {
 		return t
 	}
-	return "unknown topic; use overview, markdown, page, db, room, sample, user, patterns or all"
+	return "unknown topic; use overview, markdown, live, page, db, room, sample, user, patterns or all"
 }
 
 const guideOverview = `# vitrine artifacts — overview
 
-An artifact has a stable id and link (https://<host>/a/<id>), a linear version history, and one of two kinds, fixed at creation:
+An artifact has a stable id and link (https://<host>/a/<id>), a linear version history, and one of three kinds, fixed at creation:
 - html: ONE self-contained HTML page (explainers, diagrams, prototypes, interactive apps).
-- markdown: a document (specs, PRDs, plans, notes, reports) that vitrine renders with its own viewer. See topic markdown.
+- markdown: a document (specs, PRDs, plans, notes, reports) that vitrine renders with its own viewer. What "a document" means unless the user says live. See topic markdown.
+- live: a live document, which people edit together in the browser as it changes; agents change it with update, not edit. Not a markdown document: make one only when the user asks for a live document (or one to edit together). See topic live.
 
 Tools:
 - create(title, html | markdown, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
@@ -162,3 +164,27 @@ Raw HTML is allowed for formatting (<details>, <kbd>, <sub>, <br>, <mark>); anyt
 
 Editing: edit's old_text/new_text work on the markdown text, so small changes are cheap; rewrite replaces the whole document. Readers' open views reload in place and keep their scroll position.
 Links between artifacts: use their full https URL.`
+
+const guideLive = `# live documents
+
+create(markdown, live: true) makes a document that people edit together in the browser, each seeing the others' cursors, while you change it with update. Every change shows in every open view at once. vitrine also saves it as ordinary versions (history, restore, source) once edits settle.
+
+read gives it as blocks, one per line, as it is this moment:
+<doc rev="12" blocks="3">
+<b id="0.0" h="1a2b3c4d"># Plan</b>
+<b id="sk2m9x4q1.7" h="9f8e7d6c">The first paragraph, with **bold**.</b>
+</doc>
+id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones), at_rev (the document as it was; needs edit access).
+
+update(id, ops) runs steps in order, all or none. It needs no base_version: others may type anywhere else meanwhile.
+- {"op":"replace","find":"old words","with":"new words"}: words inside one block, as people see them (no markdown syntax). find must occur once, or pass nth (1 = first). The new words keep the marks of the first word replaced.
+- {"op":"delete","find":"words"}: remove words.
+- {"op":"insert","markdown":"## New\n\nText.","after":"<block id>"}: add blocks; or "before":"<id>", or "at":"start"|"end" (default end).
+- {"op":"replace","block":"<id>","markdown":"...","if_hash":"<h>"}: replace a whole block (blocks: [ids] for consecutive ones). {"op":"delete","block":"<id>","if_hash":"<h>"} removes it. Whole-block changes need if_hash (h from your read) or if_rev (the rev of your read; at most four different revs per call); if someone changed the block since, the step fails with guard_mismatch and shows it as it is now. force: true overwrites anyway.
+- {"op":"set","block":"<id>","attrs":{"type":"h","level":2}}: a block's kind. type p|h|code|quote|hr|pending, level 1-6 (h), lang (code), list bullet|ordered|check, depth 0-8, checked (check lists), intent (pending); null removes one.
+- {"op":"format","find":"words","mark":"strong","value":true}: mark words (or whole blocks with block/blocks): strong, em, code, strike, link (value: an http, https or mailto URL); value false removes it. value is required.
+
+Writing something long: first insert a placeholder, <?pending what goes here?> in markdown (people see it as a note that you are writing), then replace that block when ready; placeholders need no guard.
+Errors to handle: find_none and find_ambiguous (quote the words exactly, or more of them), block_gone and guard_mismatch (read again, then redo the step), missing_guard (add if_hash or if_rev), too_large (the document would pass its size, or a big document takes fewer ops per call: the message says how many). A live document holds up to about a million characters.
+rewrite(id, base_version = rev, markdown) replaces everything; edit (find-and-replace on the markdown text) does not work on live documents.
+Supported in a live document: headings, paragraphs, bold, italic, strike, inline code, links, quotes, bullet / numbered / task lists (nested), code blocks, dividers. Not supported, so converted: a table becomes one paragraph per row (cells joined by |), an image a link to it, HTML plain text.`

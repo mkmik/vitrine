@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -220,6 +221,15 @@ func (s *Server) resolveView(a *Artifact, acc Access, n int) (shown int, follow 
 	if acc.Level == lvNone {
 		return 0, false, false
 	}
+	if a.Kind == kindLive && acc.Level < lvEdit && acc.Pinned == 0 {
+		// Sharing a live document saves its edits as a new head before the
+		// grant: a's head may be from before that, but acc is from after it.
+		cur, err := s.st.artifact(a.ID)
+		if err != nil {
+			return 0, false, false
+		}
+		a = cur
+	}
 	if n == 0 {
 		if acc.Pinned > 0 {
 			return acc.Pinned, false, true
@@ -253,11 +263,23 @@ func pathInt(r *http.Request, k string) int {
 
 func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	a, err := s.st.artifact(r.PathValue("id"))
+	if err != nil && !errors.Is(err, errNotFound) {
+		unavailable(w, err)
+		return
+	}
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
-	u := s.userOf(r)
+	ss, err := s.sessionErr(r)
+	if err != nil {
+		unavailable(w, err)
+		return
+	}
+	var u *User
+	if ss != nil {
+		u = ss.User
+	}
 	acc := s.st.accessFor(a, u)
 	if acc.Level == lvNone && u == nil {
 		http.Redirect(w, r, s.loginURL(r.URL.RequestURI()), http.StatusFound)
@@ -285,7 +307,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, html, mode, ancestors string, y int) {
 	h := w.Header()
-	if a.Kind == kindMarkdown {
+	if isDoc(a.Kind) {
 		nonce := randToken("")[:22]
 		contentHeaders(h, s.markdownCSP(nonce, ancestors))
 		w.Write([]byte(markdownPage(a.Title, html, nonce)))
@@ -331,12 +353,21 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	// a cached copy must never answer a top-level visit, which is redirected above
 	w.Header().Add("Vary", "Sec-Fetch-Dest")
-	sum := sha256.Sum256([]byte(fmt.Sprint(a.ID, shown, mode, y, a.Kind, a.Title)))
+	editor := a.Kind == kindLive && pathInt(r, "n") == 0 && acc.Pinned == 0 && mode == "frame"
+	sum := sha256.Sum256([]byte(fmt.Sprint(a.ID, shown, mode, y, a.Kind, a.Title, editor)))
 	etag := `W/"` + bootID + "-" + hex.EncodeToString(sum[:12]) + `"`
 	w.Header().Set("ETag", etag)
 	if inm := r.Header.Get("If-None-Match"); inm == "*" || strings.Contains(inm, etag[2:]) {
 		w.Header().Set("Cache-Control", cc)
 		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if editor {
+		// the editor: it loads the document itself, over the shell's socket
+		nonce := randToken("")[:22]
+		w.Header().Set("Cache-Control", cc)
+		contentHeaders(w.Header(), s.markdownCSP(nonce, "'self'"))
+		w.Write([]byte(livePage(a.Title, nonce)))
 		return
 	}
 	html, err := s.st.versionHTML(a.ID, shown)
@@ -392,18 +423,21 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.loginURL(r.URL.RequestURI()), http.StatusFound)
 		return
 	}
-	shown, _, ok := s.resolveView(a, acc, pathInt(r, "n"))
+	shown, follow, ok := s.resolveView(a, acc, pathInt(r, "n"))
 	if !ok {
 		s.notFound(w, r)
 		return
 	}
 	text, err := s.st.versionHTML(a.ID, shown)
+	if a.Kind == kindLive && follow {
+		text, err = s.liveMarkdown(a.ID) // as it is now, not as last saved
+	}
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
 	ext := ".html"
-	if a.Kind == kindMarkdown {
+	if isDoc(a.Kind) {
 		ext = ".md"
 	}
 	h := w.Header()
@@ -623,9 +657,15 @@ func (s *Server) apiDuplicate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	html, err := s.st.versionHTML(a.ID, n)
+	if a.Kind == kindLive && req.Version == 0 && acc.Pinned == 0 {
+		html, err = s.liveMarkdown(a.ID)
+	}
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
+	}
+	if a.Kind == kindLive && strings.TrimSpace(html) == "" {
+		html = sep + "\n" // an empty live document: one empty paragraph
 	}
 	na, _, err := s.opCreate(&Principal{User: ss.User, Label: "user:" + ss.User.Email}, a.Kind, "Copy of "+a.Title, a.Description, html, a.Capabilities)
 	if err != nil {

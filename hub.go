@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"regexp"
@@ -36,12 +37,15 @@ type dbSub struct {
 }
 
 type wsConn struct {
-	h    *Hub
-	aid  string
-	user *User
-	send chan []byte
-	done chan struct{}
-	once sync.Once
+	h      *Hub
+	aid    string
+	user   *User
+	tok    string // its session's cookie: the socket ends with the session
+	isLive bool   // the artifact is a live document (kinds never change)
+	ip     string // the client's address: anonymous viewers' rate limits key on it
+	send   chan []byte
+	done   chan struct{}
+	once   sync.Once
 
 	mu       sync.Mutex
 	peer     string
@@ -84,6 +88,10 @@ func (c *wsConn) viewer() (Viewer, *Caps) {
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	a, err := s.st.artifact(r.PathValue("id"))
+	if err != nil && !errors.Is(err, errNotFound) {
+		unavailable(w, err)
+		return
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -92,7 +100,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
 	}
-	u := s.userOf(r)
+	ss, err := s.sessionErr(r)
+	if err != nil {
+		unavailable(w, err)
+		return
+	}
+	var u *User
+	tok := ""
+	if ss != nil {
+		u = ss.User
+		ck, _ := r.Cookie(sessionCookie)
+		tok = ck.Value
+	}
 	acc := s.st.accessFor(a, u)
 	if acc.Level == lvNone {
 		http.NotFound(w, r)
@@ -103,11 +122,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(2 << 20)
-	c := &wsConn{h: s.hub, aid: a.ID, user: u, send: make(chan []byte, 1024), done: make(chan struct{}),
-		peer: randID(10), acc: acc, caps: a.Caps(), subs: map[string]*dbSub{}, presence: map[string]map[string]any{},
+	c := &wsConn{h: s.hub, aid: a.ID, user: u, tok: tok, send: make(chan []byte, 1024), done: make(chan struct{}),
+		peer: randID(10), acc: acc, isLive: a.Kind == kindLive, ip: s.clientIP(r), caps: a.Caps(), subs: map[string]*dbSub{}, presence: map[string]map[string]any{},
 		updated: map[string]int64{}, rooms: map[string]bool{}}
 	s.hub.add(c)
 	defer s.hub.remove(c)
+	// a grant changed between the check above and add went past this
+	// connection: look again, under c.mu so accessChanged's newer answer wins
+	c.mu.Lock()
+	acc = s.st.accessFor(a, u)
+	c.acc = acc
+	c.mu.Unlock()
+	if acc.Level == lvNone {
+		ws.Close(websocket.StatusPolicyViolation, "no access")
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -140,6 +169,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case <-t.C:
+				if s.sessionChanged(c) { // the page connects again, as who it is now
+					c.close()
+					continue
+				}
 				pctx, pc := context.WithTimeout(ctx, 10*time.Second)
 				ws.Ping(pctx)
 				pc()
@@ -190,6 +223,14 @@ type wsMsg struct {
 	Patch  map[string]any  `json:"patch,omitempty"`
 	IDs    []string        `json:"ids,omitempty"`
 	Query  string          `json:"query,omitempty"`
+	// live documents (live.go)
+	Since    *int     `json:"since,omitempty"`
+	Sessions []string `json:"sessions,omitempty"`
+	Ops      []pushOp `json:"ops,omitempty"`
+	A        string   `json:"a,omitempty"`
+	H        string   `json:"h,omitempty"`
+	Rev      int      `json:"rev,omitempty"`
+	Hash     string   `json:"hash,omitempty"`
 }
 
 func (c *wsConn) reply(id int, result any, e *DBError) {
@@ -214,6 +255,14 @@ func (c *wsConn) handle(m *wsMsg) {
 	signedIn := c.user != nil
 	if m.Op == "ping" {
 		c.reply(m.ID, "pong", nil)
+		return
+	}
+	if strings.HasPrefix(m.Op, "live.") {
+		if !c.isLive {
+			c.reply(m.ID, nil, dbErr("invalid_argument", "not a live document"))
+			return
+		}
+		c.live(m)
 		return
 	}
 	if strings.HasPrefix(m.Op, "db.") {
@@ -308,7 +357,8 @@ func (c *wsConn) handle(m *wsMsg) {
 		c.mu.Unlock()
 		c.reply(m.ID, true, nil)
 	case "frame.reset":
-		// the shell loaded a new document: drop its subscriptions and rooms, new peer label
+		// the shell loaded a new document: drop its subscriptions, rooms and cursor, new peer label
+		s.liveLeave(c)
 		c.mu.Lock()
 		c.subs = map[string]*dbSub{}
 		var rooms []string
@@ -439,6 +489,29 @@ func (c *wsConn) evalSub(sub *dbSub, force bool) *DBError {
 	return nil
 }
 
+// sessionChanged reports whether c's session ended (signed out, expired), or
+// its user's email changed: grants name emails, so their access may have.
+func (s *Server) sessionChanged(c *wsConn) bool {
+	if c.tok == "" {
+		return false
+	}
+	ss, err := s.st.session(c.tok)
+	return errors.Is(err, errNotFound) || err == nil && ss.User.Email != c.user.Email
+}
+
+// endSession closes the sockets a session opened, once it is signed out.
+func (h *Hub) endSession(tok string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, cs := range h.conns {
+		for c := range cs {
+			if c.tok == tok {
+				c.close()
+			}
+		}
+	}
+}
+
 func (h *Hub) add(c *wsConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -459,6 +532,7 @@ func (h *Hub) remove(c *wsConn) {
 	for _, r := range rooms {
 		h.leaveRoom(c, r)
 	}
+	h.s.liveLeave(c)
 	h.mu.Lock()
 	delete(h.conns[c.aid], c)
 	if len(h.conns[c.aid]) == 0 {
@@ -512,6 +586,7 @@ func (h *Hub) artifactChanged(a *Artifact) {
 }
 
 func (h *Hub) artifactDeleted(id string) {
+	h.s.liveForget(id)
 	for _, c := range h.connsOf(id) {
 		c.push(map[string]any{"ev": "deleted"})
 	}
@@ -523,12 +598,14 @@ func (h *Hub) accessChanged(id string) {
 		return
 	}
 	for _, c := range h.connsOf(id) {
-		acc := h.s.st.accessFor(a, c.user)
+		// read and installed under c.mu: of two changes at once, the later read wins
 		c.mu.Lock()
+		acc := h.s.st.accessFor(a, c.user)
 		old := c.acc
 		c.acc = acc
 		c.mu.Unlock()
 		if acc.Level != old.Level || acc.Pinned != old.Pinned {
+			h.s.liveLeave(c) // no more live edits until it joins again, with its new access
 			c.push(map[string]any{"ev": "access", "level": levelName(acc.Level), "pinned": acc.Pinned})
 			if acc.Level == lvNone {
 				c.close()

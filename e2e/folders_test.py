@@ -67,7 +67,7 @@ def run(engine):
     check(wait_for(lambda: "folder=" not in pg.url and loose().count() == 4), "back to the top level")
 
     pg.click("button[aria-label='Filter by type']")
-    pg.locator(".menu button", has_text="Documents").click()
+    pg.get_by_role("menuitem", name="Markdown", exact=True).click()
     check(wait_for(lambda: pg.locator(".cell").count() == 1 and pg.locator(".fcell").count() == 0 and "kind=markdown" in pg.url), "type filter: a flat list")
     pg.click("button[aria-label='Filter by type']")
     pg.locator(".menu button", has_text="All types").click()
