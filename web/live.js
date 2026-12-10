@@ -740,6 +740,19 @@
       PM.keymap(PM.baseKeymap),
       PM.history(), PM.dropCursor(), PM.gapCursor(),
       new PM.Plugin({ props: { decorations: function (state) { return listDecos(state.doc); } } }),
+      // an item nests at most one level under the one before it, as the model shows it (effAttrs):
+      // after a local edit took that one away (Delete joined it into a paragraph), it moves out here too
+      new PM.Plugin({ appendTransaction: function (trs, old, state) {
+        if (!trs.some(function (t) { return t.docChanged && !t.getMeta('live'); })) return null;
+        var tr = state.tr, prev = -1;
+        state.doc.forEach(function (node, pos) {
+          if (!node.attrs.list || node.isLeaf) { prev = -1; return; }
+          var d = Math.min(node.attrs.depth, prev + 1);
+          if (d !== node.attrs.depth) tr.setNodeMarkup(pos, null, Object.assign({}, node.attrs, { depth: d }));
+          prev = d;
+        });
+        return tr.docChanged ? tr : null;
+      } }),
       new PM.Plugin({
         key: cursorKey,
         state: { init: function () { return []; }, apply: function (tr, v) { var x = tr.getMeta(cursorKey); return x === undefined ? v : x; } },

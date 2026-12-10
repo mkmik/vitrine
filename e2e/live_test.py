@@ -296,6 +296,16 @@ with sync_playwright() as p:
       document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }""")
     check(wait_for(lambda: "notes from [here](https://example.com)" in server_md()), "the paste reaches the server: %r" % server_md()[:80])
 
+    # Delete at the end of a paragraph pulls in the list item after it: the nested item after that
+    # has nothing to nest under any more, and comes out a level here as everywhere (seen in CI)
+    tool("update", id=aid, ops=[{"op": "insert", "markdown": "Δp\n\n- Δtwo\n  - Δthr", "after": "0.0"}])
+    check(wait_for(lambda: "Δthr" in text(of)), "a paragraph, then a nested list")
+    heals = of.evaluate("__live.sync.heals")
+    caret(of, "Δp")
+    owner.keyboard.press("Delete")
+    check(wait_for(lambda: "ΔpΔtwo\n- Δthr" in server_md()), "joined, and the item is at the top level: %r" % server_md()[:80])
+    check(of.evaluate("__live.sync.heals") == heals, "with nothing to correct: %r" % of.evaluate("__live.sync.heals"))
+
     # Tab on the first item of a numbered list (nothing to nest under) changes nothing, and throws nothing
     n = len(errs)
     tool("update", id=aid, ops=[{"op": "insert", "markdown": "Solo para\n\n1. solo item", "after": "0.0"}])
@@ -377,7 +387,7 @@ with sync_playwright() as p:
     # the server saves an edit but its answer is lost with the connection; typing on must still arrive
     caret(of, "offline words")
     net["deaf"] = True
-    owner.keyboard.type(" A1")
+    owner.keyboard.insert_text(" A1")  # one edit: the next waits for this one's answer, which never comes
     check(wait_for(lambda: "offline words A1" in server_md()), "the server has the edit it could not confirm")
     net["down"] = True
     for ws in net["socks"]: ws.close()
