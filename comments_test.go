@@ -563,3 +563,130 @@ func TestComments(t *testing.T) {
 		}
 	})
 }
+
+// On a live document a thread names its words' first and last character,
+// and follows them through edits, rewrites and restores.
+func TestLiveComments(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, owner := liveServer(t, st)
+		h := s.routes()
+		cookies := map[string][2]string{}
+		for _, u := range []*User{owner, mkUser(t, st, "bob"), mkUser(t, st, "carol")} {
+			tok, csrf, err := st.createSession(u.ID, 3600e9)
+			must(t, err)
+			cookies[strings.TrimSuffix(u.Email, "@example.com")] = [2]string{tok, csrf}
+		}
+		call := func(who, method, path string, body any) (int, map[string]any) {
+			b, _ := json.Marshal(body)
+			r := httptest.NewRequest(method, path, strings.NewReader(string(b)))
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookies[who][0]})
+			r.Header.Set("X-CSRF", cookies[who][1])
+			r.Header.Set("Origin", "https://x")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var out map[string]any
+			json.Unmarshal(w.Body.Bytes(), &out)
+			return w.Code, out
+		}
+		p := &Principal{User: owner, Label: "agent:Claude"}
+		a, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nThe walrus eats clams.\n", nil)
+		must(t, err)
+		st.setGrant(a.ID, Grant{Audience: "email:bob@example.com", Level: "interact"})
+		st.setGrant(a.ID, Grant{Audience: "email:carol@example.com", Level: "view"})
+		// ids of characters: block i, from character j, n of them
+		ids := func(bi, j, n int) (string, string) {
+			d, _ := s.liveLock(a.ID)
+			defer d.mu.Unlock()
+			cs := d.m.blocks()[bi].chars
+			return cs[j].id.String(), cs[j+n-1].id.String()
+		}
+		base := "/api/artifacts/" + a.ID + "/comments"
+		ca, cb := ids(1, 11, 10) // "eats clams"
+		if code, _ := call("carol", "POST", base, map[string]any{"body": "x", "a": ca, "b": cb}); code != 403 {
+			t.Fatalf("a viewer comments: %d", code)
+		}
+		code, out := call("bob", "POST", base, map[string]any{"body": "why clams?", "a": ca, "b": cb, "quote": "ignored"})
+		if c, _ := out["comment"].(map[string]any); code != 200 || c["quote"] != "eats clams" || c["a"] != ca || c["b"] != cb || c["version"] != 0.0 {
+			t.Fatalf("bob comments: %d %v", code, out)
+		}
+		tid := out["comment"].(map[string]any)["id"].(string)
+		// across blocks: a line break where they part
+		ha, _ := ids(0, 0, 3)
+		_, wb := ids(1, 0, 3)
+		if code, out := call("bob", "POST", base, map[string]any{"body": "x", "a": ha, "b": wb}); code != 200 || out["comment"].(map[string]any)["quote"] != "Doc\nThe" {
+			t.Fatalf("across blocks: %d %v", code, out)
+		}
+		for _, bad := range []map[string]any{
+			{"a": cb, "b": ca},                 // backwards
+			{"a": "0.0", "b": cb},              // a block's marker
+			{"a": ca, "b": "nosuchsess.1"},     // not there
+			{"a": "x", "b": cb, "want": 400.0}, // not an id
+			{"a": "", "b": "", "want": 400.0},  // none
+		} {
+			want := 409
+			if w, ok := bad["want"]; ok {
+				want = int(w.(float64))
+			}
+			if code, out := call("bob", "POST", base, map[string]any{"body": "x", "a": bad["a"], "b": bad["b"]}); code != want {
+				t.Fatalf("%v: %d %v", bad, code, out)
+			}
+		}
+		// the list: every thread, as written; the editor places them
+		code, out = call("bob", "GET", base+"?v=1", nil)
+		if cs, _ := out["comments"].([]any); code != 200 || len(cs) != 2 || cs[0].(map[string]any)["span"] != nil || cs[0].(map[string]any)["a"] != ca {
+			t.Fatalf("list: %d %v", code, out)
+		}
+		// a rewrite that keeps the words keeps their ids, and the thread on them
+		rev := func() int { d, _ := s.liveLock(a.ID); defer d.mu.Unlock(); return d.rev }
+		if _, _, err := s.opRewrite(p, a.ID, rev(), kindMarkdown, "# Doc\n\nIntro.\n\nThe walrus eats clams!\n", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		words := func() (string, bool) {
+			d, _ := s.liveLock(a.ID)
+			defer d.mu.Unlock()
+			la, _ := parseLID(ca)
+			lb, _ := parseLID(cb)
+			return d.m.span(la, lb)
+		}
+		if w, ok := words(); !ok || w != "eats clams" {
+			t.Fatalf("after a rewrite: %q %v", w, ok)
+		}
+		// one that keeps them once among words like them: the thread stays on them (review round 11)
+		if _, _, err := s.opRewrite(p, a.ID, rev(), kindMarkdown, "# Doc\n\nIntro.\n\nThe walrus eats fish, eats clams and old clams?\n", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if w, ok := words(); !ok || w != "eats clams" {
+			t.Fatalf("after a rewrite among words like them: %q %v", w, ok)
+		}
+		// deleted words: none left between the two
+		if _, _, err := s.opRewrite(p, a.ID, rev(), kindMarkdown, "# Doc\n\nIntro.\n\nThe walrus!\n", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if w, ok := words(); !ok || w != "" {
+			t.Fatalf("after deleting them: %q %v", w, ok)
+		}
+		if code, _ := call("bob", "POST", base, map[string]any{"body": "x", "a": ca, "b": cb}); code != 409 {
+			t.Fatalf("a thread on deleted words: %d", code)
+		}
+		// replies, resolve, delete: as on any document
+		if code, out := call("owner", "POST", base, map[string]any{"body": "tasty", "parent": tid}); code != 200 {
+			t.Fatalf("reply: %d %v", code, out)
+		}
+		if code, _ := call("bob", "POST", base+"/"+tid, map[string]any{"resolved": true}); code != 200 {
+			t.Fatalf("resolve: %d", code)
+		}
+		if code, _ := call("owner", "DELETE", base+"/"+tid, nil); code != 200 {
+			t.Fatalf("delete: %d", code)
+		}
+		if _, out := call("bob", "GET", base, nil); len(out["comments"].([]any)) != 1 {
+			t.Fatalf("after delete: %v", out)
+		}
+	})
+}
+
+func mkUser(t *testing.T, st *Store, name string) *User {
+	t.Helper()
+	u, err := st.upsertUser("dev|"+name, name+"@example.com", strings.ToUpper(name[:1])+name[1:])
+	must(t, err)
+	return u
+}

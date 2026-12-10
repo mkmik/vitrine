@@ -429,6 +429,123 @@ func (m *LModel) find(id lid) (int, int) {
 	return -1, 0
 }
 
+// span is the text from item a to item b, both included, as span in
+// live_model.js reads it: the visible characters, and a line break where
+// blocks part. ok is false if m has no a, or no b at or after it.
+func (m *LModel) span(a, b lid) (string, bool) {
+	var w strings.Builder
+	on, brk := false, 0 // brk: blocks begun since the last character, a line break each
+	for _, r := range m.runs {
+		k0, k1 := 0, r.n()
+		if !on {
+			if r.s != a.s || a.c < r.c || a.c >= r.c+r.n() {
+				continue
+			}
+			on, k0 = true, a.c-r.c
+		}
+		end := r.s == b.s && b.c >= r.c && b.c < r.c+r.n()
+		if end {
+			if b.c-r.c < k0 {
+				return "", false
+			}
+			k1 = b.c - r.c + 1
+		}
+		switch {
+		case r.d:
+		case r.b != nil:
+			if w.Len() > 0 {
+				brk++
+			}
+		default:
+			w.WriteString(strings.Repeat("\n", brk))
+			brk = 0
+			w.WriteString(string(r.t[k0:k1]))
+		}
+		if end {
+			return w.String(), true
+		}
+	}
+	return "", false
+}
+
+// visibleEnds is each thread's first and last characters (a, b), or, if
+// those are deleted, the first and last still there between them; zero ids
+// for a thread with none there, or whose ends aren't in m.
+func (m *LModel) visibleEnds(threads [][2]lid) [][2]lid {
+	type end struct {
+		c, t int
+		last bool
+	}
+	by := map[string][]end{}
+	for t, th := range threads {
+		by[th[0].s] = append(by[th[0].s], end{th[0].c, t, false})
+		by[th[1].s] = append(by[th[1].s], end{th[1].c, t, true})
+	}
+	for _, l := range by {
+		slices.SortStableFunc(l, func(x, y end) int { return x.c - y.c }) // stable: a thread's first end stays before its last on one character
+	}
+	out := make([][2]lid, len(threads))
+	state := make([]int8, len(threads)) // 1: waiting for its first character, 2: has it, 3: done
+	var waiting []int
+	var prev lid // the last character there so far
+	for _, r := range m.runs {
+		text := !r.d && r.b == nil
+		if text {
+			for _, t := range waiting {
+				if state[t] == 1 {
+					out[t][0], state[t] = lid{r.s, r.c}, 2
+				}
+			}
+			waiting = waiting[:0]
+		}
+		l := by[r.s]
+		i, _ := slices.BinarySearchFunc(l, r.c, func(e end, c int) int { return e.c - c })
+		for ; i < len(l) && l[i].c < r.c+r.n(); i++ {
+			e := l[i]
+			switch {
+			case !e.last && state[e.t] == 0 && text:
+				out[e.t][0], state[e.t] = lid{r.s, e.c}, 2
+			case !e.last && state[e.t] == 0:
+				state[e.t] = 1
+				waiting = append(waiting, e.t)
+			case e.last && state[e.t] == 2 && text:
+				out[e.t][1], state[e.t] = lid{r.s, e.c}, 3
+			case e.last && state[e.t] == 2:
+				out[e.t][1], state[e.t] = prev, 3
+			case e.last:
+				state[e.t] = 3 // none there between
+			}
+		}
+		if text {
+			prev = lid{r.s, r.c + r.n() - 1}
+		}
+	}
+	for t := range out {
+		if out[t][1] == (lid{}) {
+			out[t] = [2]lid{}
+		}
+	}
+	return out
+}
+
+// threadWords is the first and last characters there of the threads that
+// have some (visibleEnds).
+func (m *LModel) threadWords(threads [][2]lid) [][2]lid {
+	var out [][2]lid
+	for _, e := range m.visibleEnds(threads) {
+		if e != ([2]lid{}) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// visibleChar: id is a character that is not deleted.
+func (m *LModel) visibleChar(id lid) bool {
+	i, _ := m.find(id)
+	return i >= 0 && !m.runs[i].d && m.runs[i].b == nil
+}
+
 // used reports whether any of the counters [from, to) of session s exist.
 func (m *LModel) used(s string, from, to int) bool {
 	for _, r := range m.runs {
@@ -660,9 +777,10 @@ func (m *LModel) apply(op *LOp) bool {
 // ---- reading it: blocks ----
 
 type lchar struct {
-	id lid
-	ch rune
-	m  map[string]any // effective marks
+	id  lid
+	ch  rune
+	m   map[string]any // effective marks
+	raw map[string]any // its marks, even those its block hides (code)
 }
 
 type lblock struct {
@@ -750,7 +868,7 @@ func (m *LModel) blocks() []lblock {
 		}
 		b := &out[len(out)-1]
 		for k, ch := range r.t {
-			b.chars = append(b.chars, lchar{id: lid{r.s, r.c + k}, ch: ch, m: r.m})
+			b.chars = append(b.chars, lchar{id: lid{r.s, r.c + k}, ch: ch, m: r.m, raw: r.m})
 		}
 	}
 	prev := -1

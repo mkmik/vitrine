@@ -7,7 +7,9 @@ import (
 	"bufio"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -136,6 +138,211 @@ func liveFromMarkdown(md string) *LModel {
 		m.apply(&op)
 	}
 	return m
+}
+
+// keptEnds is how many characters old and new words share at the start and
+// at the end that stay: more than chance (diffMinRun, all the old words, or
+// whole words in both: "Go " of "Go home" and "Go away"), the end first if
+// that keeps more, or keeps them in one piece (words added before all the
+// old ones: "New York" in "New Jersey and New York"). And, ko ≥ 0, one piece
+// between the ends stays: all of the shorter, where the longer holds it once
+// (if the ends keep less, or keep it in two pieces), or, where the ends meet
+// in the shorter, the whole words around where they do, if the longer holds
+// them once between the ends ("from New York run" for "from New Jersey, New
+// York and Old York run"): old[p+ko:] starts as nw[p+kn:], w long. before
+// and after: the characters around them, 0 for none.
+func keptEnds(old, nw []rune, before, after rune) (p, s, ko, kn, w int) {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	at := func(rs []rune, i int) rune {
+		switch {
+		case i < 0:
+			return before
+		case i >= len(rs):
+			return after
+		}
+		return rs[i]
+	}
+	edge := func(rs []rune, i int) bool { return !word(at(rs, i-1)) || !word(at(rs, i)) }
+	words := func(a, b, a2, b2 int) bool { // old[a:b] and nw[a2:b2]
+		return edge(old, a) && edge(old, b) && edge(nw, a2) && edge(nw, b2) && slices.ContainsFunc(old[a:b], word)
+	}
+	pre := func(s int) int {
+		p := 0
+		for p < len(old)-s && p < len(nw)-s && old[p] == nw[p] {
+			p++
+		}
+		if p < diffMinRun && p < len(old) && !words(0, p, 0, p) {
+			p = 0
+		}
+		return p
+	}
+	suf := func(p int) int {
+		s := 0
+		for s < len(old)-p && s < len(nw)-p && old[len(old)-1-s] == nw[len(nw)-1-s] {
+			s++
+		}
+		if s < diffMinRun && s < len(old) && !words(len(old)-s, len(old), len(nw)-s, len(nw)) {
+			s = 0
+		}
+		return s
+	}
+	pieces := func(p, s int) int { return min(p, 1) + min(s, 1) }
+	p = pre(0)
+	s = suf(p)
+	s2 := suf(0)
+	if p2 := pre(s2); p2+s2 > p+s || p2+s2 == p+s && pieces(p2, s2) < pieces(p, s) {
+		p, s = p2, s2
+	}
+	short, long := old, nw
+	if len(nw) < len(old) {
+		short, long = nw, old
+	}
+	if l := len(short); p+s < l || p > 0 && s > 0 {
+		ss, ls := string(short), string(long)
+		if k := strings.Index(ls, ss); k > 0 && k == strings.LastIndex(ls, ss) {
+			ko, kn = 0, utf8.RuneCountInString(ls[:k])
+			if len(nw) < len(old) {
+				ko, kn = kn, 0
+			}
+			if l == len(old) || l >= diffMinRun || words(ko, ko+l, kn, kn+l) {
+				return 0, 0, ko, kn, l
+			}
+		}
+	}
+	if l := len(short); p > 0 && s > 0 && p+s == l {
+		a, b := p, p
+		for a > 0 && !word(short[a-1]) {
+			a--
+		}
+		for a > 0 && word(short[a-1]) {
+			a--
+		}
+		for b < l && !word(short[b]) {
+			b++
+		}
+		for b < l && word(short[b]) {
+			b++
+		}
+		ss, ls := string(short[a:b]), string(long[a:len(long)-(l-b)])
+		if k := strings.Index(ls, ss); k >= 0 && k == strings.LastIndex(ls, ss) {
+			ko, kn = 0, utf8.RuneCountInString(ls[:k])
+			if len(nw) < len(old) {
+				ko, kn = kn, 0
+			}
+			if w = b - a; w >= diffMinRun || words(a+ko, a+ko+w, a+kn, a+kn+w) {
+				// and the ends around them that aren't chance (a "." alone)
+				p, s = a, l-b
+				if p < diffMinRun && !words(0, p, 0, p) {
+					p, ko, kn = 0, ko+p, kn+p
+				}
+				if s < diffMinRun && !words(len(old)-s, len(old), len(nw)-s, len(nw)) {
+					s = 0
+				}
+				return p, s, ko, kn, w
+			}
+		}
+	}
+	return p, s, -1, -1, 0
+}
+
+// threadSet is the threads' first and last characters, and what finding
+// their words may still cost: an update's steps share it.
+type threadSet struct {
+	ends [][2]lid
+	work int
+}
+
+// piece: old words or[o:o+l] that stay, as the new words nr[n:n+l].
+type piece struct{ o, n, l int }
+
+// keptPieces is what of the old words or (ids) stays in the new words nr,
+// in order: first a thread's words that the new words hold once, as they
+// are, and what either side of them keeps on its own; else keptEnds'.
+func keptPieces(ids []lid, or, nr []rune, before, after rune, ts *threadSet) []piece {
+	if i, j, w := threadIn(ids, or, nr, before, after, ts); w > 0 {
+		out := append(keptPieces(ids[:i], or[:i], nr[:j], before, or[i], ts), piece{i, j, w})
+		for _, q := range keptPieces(ids[i+w:], or[i+w:], nr[j+w:], or[i+w-1], after, ts) {
+			out = append(out, piece{q.o + i + w, q.n + j + w, q.l})
+		}
+		return out
+	}
+	p, s, ko, kn, w := keptEnds(or, nr, before, after)
+	var out []piece
+	if p > 0 {
+		out = append(out, piece{0, 0, p})
+	}
+	if ko >= 0 && w > 0 {
+		out = append(out, piece{p + ko, p + kn, w})
+	}
+	if s > 0 {
+		out = append(out, piece{len(or) - s, len(nr) - s, s})
+	}
+	return out
+}
+
+// threadIn finds the longest of the threads' words (their first and last
+// characters) all among ids, the old words or, that the new words nr hold
+// once, as they are: or[i:i+w] is nr[j:j+w]. A thread that goes on past
+// either end of or keeps its words here if nr has them at that end (review
+// round 13). w is 0 if none is, or if looking costs more than ts has left.
+func threadIn(ids []lid, or, nr []rune, before, after rune, ts *threadSet) (i, j, w int) {
+	if ts == nil || len(ts.ends) == 0 || len(ids) == 0 {
+		return 0, 0, 0
+	}
+	if ts.work -= len(ids) + len(ts.ends); ts.work < 0 {
+		return 0, 0, 0
+	}
+	at := make(map[lid]int, len(ids))
+	for k, id := range ids {
+		at[id] = k
+	}
+	ns, os := string(nr), string(or)
+	for _, t := range ts.ends {
+		a, ok := at[t[0]]
+		b, ok2 := at[t[1]]
+		if !ok && !ok2 {
+			continue
+		}
+		if !ok { // it began before or
+			a = 0
+		}
+		if !ok2 { // it goes on after or
+			b = len(or) - 1
+		}
+		if b < a || b-a+1 <= w {
+			continue
+		}
+		if ts.work -= len(ns) + len(os) + b - a + 1; ts.work < 0 { // the searches
+			break
+		}
+		q := string(or[a : b+1])
+		switch {
+		case !ok:
+			if strings.HasPrefix(ns, q) {
+				i, j, w = a, 0, b-a+1
+			}
+		case !ok2:
+			if strings.HasSuffix(ns, q) {
+				i, j, w = a, len(nr)-(b-a+1), b-a+1
+			}
+		default:
+			// whole words as they are in the document: the found words may begin inside one (review round 17)
+			edge := func(k int) bool {
+				x, y := before, after
+				if k > 0 {
+					x = or[k-1]
+				}
+				if k < len(or) {
+					y = or[k]
+				}
+				return !wordRune(x) || !wordRune(y)
+			}
+			if k, ok := onceBoth(os, ns, q, a, edge(a) && edge(b+1), [2]rune{before, after}, &ts.work); ok {
+				i, j, w = a, k, b-a+1
+			}
+		}
+	}
+	return i, j, w
 }
 
 // ---- agents' update operations ----
@@ -331,7 +538,7 @@ func blockRange(u *UpdateOp, bs []lblock) (int, int, error) {
 
 // planUpdate turns one update step into operations on m. hashAt gives a
 // block's hash as of an earlier rev, for if_rev guards.
-func planUpdate(m *LModel, u *UpdateOp, w *opWriter, hashAt func(rev int, id string) (string, bool)) ([]LOp, error) {
+func planUpdate(m *LModel, u *UpdateOp, w *opWriter, hashAt func(rev int, id string) (string, bool), ts *threadSet) ([]LOp, error) {
 	bs := m.blocks()
 	md := func() ([]pblock, error) {
 		if u.Markdown == nil || strings.TrimSpace(*u.Markdown) == "" {
@@ -368,35 +575,86 @@ func planUpdate(m *LModel, u *UpdateOp, w *opWriter, hashAt func(rev int, id str
 		return insertBlocksOps(bs, i, add, w), nil
 	case "replace", "delete":
 		if u.Find != "" {
-			_, ids, err := findText(bs, u.Find, u.Nth)
+			bi, ids, err := findText(bs, u.Find, u.Nth)
 			if err != nil {
 				return nil, err
 			}
-			ops := []LOp{{Op: "del", Spans: spansOf(ids)}}
-			if u.Op == "replace" {
-				if u.With == nil {
-					return nil, oerr("invalid_argument", "replace with find needs with (the new words)")
+			if u.Op == "delete" {
+				if u.With != nil {
+					return nil, oerr("invalid_argument", "delete takes no with")
 				}
-				if *u.With != "" {
-					if err := checkText(*u.With); err != nil {
-						return nil, oerr("invalid_argument", "with: %v", err)
-					}
-					// the new words take the marks of the first word they replace
-					bi, _, _ := findText(bs, u.Find, u.Nth)
-					var mk map[string]any
-					for _, c := range bs[bi].chars {
-						if c.id == ids[0] {
-							mk = copyMap(c.m)
-						}
-					}
-					txt := *u.With
-					if bs[bi].at["type"] == "h" {
-						txt = strings.ReplaceAll(txt, "\n", " ") // a heading is one line
-					}
-					ops = append(ops, w.ins(ids[len(ids)-1], []LItem{{T: txt, M: mk}})...)
+				return []LOp{{Op: "del", Spans: spansOf(ids)}}, nil
+			}
+			if u.With == nil {
+				return nil, oerr("invalid_argument", "replace with find needs with (the new words)")
+			}
+			txt := *u.With
+			if txt != "" {
+				if err := checkText(txt); err != nil {
+					return nil, oerr("invalid_argument", "with: %v", err)
 				}
-			} else if u.With != nil {
-				return nil, oerr("invalid_argument", "delete takes no with")
+				if bs[bi].at["type"] == "h" {
+					txt = strings.ReplaceAll(txt, "\n", " ") // a heading is one line
+				}
+			}
+			// what the old and new words share at either end stays: those
+			// characters keep their ids, and the comments on them; unless
+			// it is chance (under diffMinRun characters, not all the old words)
+			cs, k0 := bs[bi].chars, 0
+			for cs[k0].id != ids[0] {
+				k0++
+			}
+			or := make([]rune, len(ids))
+			for k := range ids {
+				or[k] = cs[k0+k].ch
+			}
+			nr := []rune(txt)
+			var before, after rune // the text around them, in the block
+			if k0 > 0 {
+				before = cs[k0-1].ch
+			}
+			if k := k0 + len(ids); k < len(cs) {
+				after = cs[k].ch
+			}
+			// the new words take the marks of the first word they replace, and so do the ones that stay
+			first, keep, dead := ditem{m: cs[k0].m}, []int{}, []lid{} // keep: the chars of cs that stay
+			var ops []LOp
+			pieces := keptPieces(ids, or, nr, before, after, ts)
+			oi, ni, prev := 0, 0, -1 // prev: the last that stays so far
+			for _, q := range append(pieces, piece{len(or), len(nr), 0}) {
+				// between: or[oi:q.o] go, nr[ni:q.n] come, after the last that
+				// goes, or right after the words that stay before them if none
+				// stay after: inside a comment on the words either way
+				dead = append(dead, ids[oi:q.o]...)
+				if ni < q.n {
+					k := q.o - 1
+					if q.l == 0 && prev >= 0 {
+						k = prev
+					}
+					at := bs[bi].id
+					if k0+k >= 0 {
+						at = cs[k0+k].id
+					}
+					ops = append(ops, w.ins(at, []LItem{{T: string(nr[ni:q.n]), M: copyMap(first.m)}})...)
+				}
+				for k := q.o; k < q.o+q.l; k++ {
+					keep = append(keep, k0+k)
+				}
+				if q.l > 0 {
+					prev = q.o + q.l - 1
+				}
+				oi, ni = q.o+q.l, q.n+q.l
+			}
+			if len(dead) > 0 {
+				ops = append(ops, LOp{Op: "del", Spans: spansOf(dead)})
+			}
+			d := differ{fmts: map[fkey]*fgroup{}, last: map[string]*fgroup{}}
+			for _, k := range keep { // the marks they have, even those a code block hides
+				d.pair(&ditem{id: cs[k].id, m: cs[k].raw}, &first)
+			}
+			for _, g := range d.order {
+				g.op.Spans = spansOf(g.ids)
+				ops = append(ops, g.op)
 			}
 			return ops, nil
 		}
@@ -415,6 +673,10 @@ func planUpdate(m *LModel, u *UpdateOp, w *opWriter, hashAt func(rev int, id str
 		add, err := md()
 		if err != nil {
 			return nil, err
+		}
+		// what stays keeps its ids, and the threads on it, as in a rewrite
+		if ops, ok := diffBlocks(m, bs, i, j, add, w, ts); ok {
+			return ops, nil
 		}
 		if i == 0 { // the root marker can't go: it takes the first new block's place
 			return replaceFirst(bs, j, add, w), nil

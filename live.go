@@ -975,10 +975,27 @@ func (s *Server) liveMarkdown(id string) (string, error) {
 	return m.markdown(), nil
 }
 
+// threadEnds are the first and last characters of the open threads on a
+// live document, read before its lock is taken: a thread added meanwhile
+// isn't in them. ponytail: if they can't be read, no thread's words are kept first.
+func (s *Server) threadEnds(id string) [][2]lid {
+	cs, _ := s.st.comments(id)
+	var out [][2]lid
+	for _, c := range cs {
+		a, ok := parseLID(c.A)
+		b, ok2 := parseLID(c.B)
+		if c.Parent == "" && c.Resolved == 0 && ok && ok2 { // open ones
+			out = append(out, [2]lid{a, b})
+		}
+	}
+	return out
+}
+
 // liveReplace makes the document say md (restore, rewrite), if it is still
 // at baseRev, or its newest version is still baseHead (either may be nil).
 // It returns the rev that says md.
 func (s *Server) liveReplace(id, md, by, note string, baseRev, baseHead *int) (int, error) {
+	threads := s.threadEnds(id)
 	d, err := s.liveLock(id)
 	if err != nil {
 		return 0, err
@@ -1003,7 +1020,7 @@ func (s *Server) liveReplace(id, md, by, note string, baseRev, baseHead *int) (i
 		}
 	}
 	w := newOpWriter()
-	if _, err := s.serverOps(d, w, replaceAllOps(d.m, parseLiveMD(md), w), by); err != nil {
+	if _, err := s.serverOps(d, w, replaceOps(d.m, parseLiveMD(md), w, d.m.threadWords(threads)...), by); err != nil {
 		return 0, err
 	}
 	rev := d.rev
@@ -1123,6 +1140,7 @@ func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[stri
 	if len(steps) > 100 {
 		return nil, oerr("invalid_argument", "at most 100 ops per call")
 	}
+	threads, ts := s.threadEnds(id), &threadSet{work: liveUpdateWork}
 	d, err := s.liveLock(id)
 	if err != nil {
 		return nil, err
@@ -1168,7 +1186,13 @@ func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[stri
 		if work += plan.visibleChars() + len(plan.runs); work > liveUpdateWork { // as it is after the steps before
 			return nil, tooBig(i)
 		}
-		ops, err := planUpdate(plan, &steps[i], w, hashAt)
+		if steps[i].Op == "replace" && len(threads) > 0 { // the threads' words as they are now
+			if work += len(threads); work > liveUpdateWork {
+				return nil, tooBig(i)
+			}
+			ts.ends = plan.threadWords(threads)
+		}
+		ops, err := planUpdate(plan, &steps[i], w, hashAt, ts)
 		ops = splitSpans(ops)
 		if err != nil {
 			if oe, ok := err.(*opError); ok {
@@ -1283,7 +1307,7 @@ func livePage(title, nonce string) string {
 	b.Write(css)
 	b.Write(lcss)
 	b.WriteString(`</style></head><body class="live"><div class="lbar" id="lbar" hidden></div><main class="md" id="doc"><p class="loading">Loading…</p></main>`)
-	for _, f := range []string{"pm.js", "live_model.js", "live.js"} {
+	for _, f := range []string{"pm.js", "live_model.js", "comments.js", "live.js"} {
 		js, _ := webFS.ReadFile("web/" + f)
 		b.WriteString(`<script nonce="` + nonce + `">`)
 		b.WriteString(strings.ReplaceAll(string(js), "</script", "<\\/script"))

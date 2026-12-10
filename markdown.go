@@ -68,8 +68,9 @@ func renderMarkdown(src string) (string, error) {
 
 var mdAssets = sync.OnceValues(func() (string, string) {
 	css, _ := webFS.ReadFile("web/md.css")
+	cjs, _ := webFS.ReadFile("web/comments.js")
 	js, _ := webFS.ReadFile("web/md.js")
-	return string(css), strings.ReplaceAll(string(js), "</script", "<\\/script")
+	return string(css), strings.ReplaceAll(string(cjs)+string(js), "</script", "<\\/script")
 })
 
 // markdownBody is what a document page shows in its #doc.

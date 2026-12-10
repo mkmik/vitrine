@@ -130,8 +130,48 @@ The artifact's ordinary versions are checkpoints: once nobody has typed for
 20 seconds (or changes are 5 minutes old), the server writes the document as
 markdown as a new version. History, restore, source, search, copy as
 markdown, duplicate and pinned shares all work from those versions. A
-restore or a `rewrite` becomes operations that replace the whole text, so
-open editors show it at once. Operations the server writes itself (an
+restore or a `rewrite` becomes operations that change only what differs
+(`live_diff.go`): the server compares the document's blocks with the new
+markdown's (blocks alike in both but moved across others, as a "---"
+moved above a paragraph, are compared with them, not kept at the
+paragraph's cost; so are blocks kept across the words of an open thread
+that all the old text and all the new hold once, unless a thread is on
+them),
+then, in each changed stretch, keeps first the words of an open
+thread that the old text and the new each hold once, as they were (whatever else the two
+share: "New York" in "New Jersey, New York and Old York"; whole words once
+as whole words: "Paris" in "Parisian food. Visit Paris"; not "file" of "One
+file, two file", which may be either for "One file, two files"; words that
+are not once keep their place if the text of their paragraph is once in
+both: a paragraph moved), then compares
+the characters on either side of them (Myers' diff;
+block by block when the stretch has as many blocks on both sides), so
+words that stay keep their ids, and the threads on them. Text alike at the
+start and end of a stretch is kept without a diff, from the end first when
+that keeps more ("Go" in "Get Go"), and all of the shorter of the old and
+new text is kept where the longer holds it once ("New York" in "New Jersey
+and New York City", either way round). Where what the start and end keep
+meets inside some words, and the longer text holds those words once between
+them, those are kept whole ("from New York are" for "from New Jersey, New
+York and Old York are", either way round).
+Fewer than four characters in a row
+shared by old and new text are chance, not the same words, and are
+replaced, unless they are all of an old block's text (a short list item)
+or whole words in both ("Go" between line breaks made spaces); a letter or
+a "." that "Ship." and "Stop." share is not. An agent's `update` replace
+(`find`/`with`) keeps a thread's words and shared ends by the same rules, and the editor does
+the same with what someone types or pastes over a selection: "nests"
+typed over "Penguins" is new text, not Penguins' "n" kept. A thread that
+goes on past what is replaced (the found words, a selection, changed
+blocks) keeps its part of it if the new text has that part at that end
+("Paris" for "Parisian artists met in Paris", with a thread on "Paris
+today"). An `update` that replaces whole blocks
+with markdown keeps what stays as a rewrite does.
+A thread whose first or last character was deleted is matched by the
+characters still there. Past a few
+thousand differences a stretch is replaced whole, and a rewrite that would
+take more operations than an agent's `update` may (applying each one scans
+the document, and copies the text it cuts) replaces the whole document. Open editors show it at once. Operations the server writes itself (an
 agent's `update`, a restore, a rewrite) are tried on a copy first: they
 apply all together or not at all: every check a single operation must pass
 (the size and history caps included) is run on the copy for the whole batch.
@@ -228,6 +268,34 @@ connection opens, the viewer checks who is signed in and their access: if
 either changed since the page was made, it reloads the page before anything
 is sent, so edits typed by one account are never sent as another's.
 
+## Comments
+
+People with commenter access or more comment on a live document as on a
+markdown one (`docs/comments.md`): select words, write, reply, resolve.
+What differs is how a thread stays on its words.
+
+A thread on a live document names its words' first and last character by
+their ids (`a`, `b`, stored with the comment). Characters keep their ids for
+good, and items never move, so a thread needs no versions: its words are
+whatever lies between those two characters now, in the document's order.
+
+- **Text typed inside the words** is in them: the highlight grows, and the
+  card says the text changed and what it was.
+- **Text typed right before or after them** is not.
+- **Deleted words** leave the thread "gone": none of its characters is left
+  between the two. Its card stays beside where they were, with what it was
+  written on. Undo brings the text back as new characters, so the thread
+  stays gone.
+- **A rewrite or restore** keeps the ids of words that stay (see above),
+  so the threads on them stay.
+
+The server checks a new thread's two characters (both there and not
+deleted, the first not after the second) and writes the words it was
+written on itself; the editor sends a new thread only once its own edits
+have reached the server, so the ids are there. The editor places every
+thread itself, on every change: the server only lists them. A saved copy
+(a version) of a live document shows no comments.
+
 ## Limits
 
 - **One replica.** The live copy is held in one server process, like rooms.
@@ -277,7 +345,9 @@ is sent, so edits typed by one account are never sent as another's.
   most about 4 million characters' worth of steps (100 steps on a 40,000
   character document, 4 on a million): the error says how many fit. Planning
   on a copy outside the lock would lift it.
-- **No comments** on live documents yet.
+- **Threads are placed on every change** by reading the document from its
+  start for each one (`notesWhere` in `live.js`): many threads on a long
+  document would make typing slow. An index of ids would lift it.
 - **Pasting** keeps blocks, marks, links and nested lists; tables and images
   in pasted HTML come in as text.
 - **Links** must be `http(s)` with a host (and a port up to 65535), or

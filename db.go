@@ -304,6 +304,11 @@ CREATE TABLE live_snaps (
   PRIMARY KEY (artifact_id, rev)
 );
 `,
+	// 8: comments on live documents
+	`
+ALTER TABLE comments ADD COLUMN anchor_a TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE comments ADD COLUMN anchor_b TEXT COLLATE "C" NOT NULL DEFAULT '';
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"

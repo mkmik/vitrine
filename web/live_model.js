@@ -108,15 +108,25 @@
     return { s: r.s, c: a, t: r.t.slice(a - r.c, b - r.c), b: null, m: r.m, d: r.d };
   }
   function normalize(m) {
-    var out = [m.runs[0]];
+    // runs that join are joined in one pass, into a new array (a clone may share theirs)
+    var out = [m.runs[0]], join = [], end = 0;
+    function close() {
+      if (join.length < 2) return;
+      var p = out[out.length - 1], t = [];
+      join.forEach(function (x) { for (var k = 0; k < x.length; k++) t.push(x[k]); });
+      out[out.length - 1] = { s: p.s, c: p.c, t: t, b: null, m: p.m, d: p.d };
+    }
     for (var i = 1; i < m.runs.length; i++) {
       var r = m.runs[i], p = out[out.length - 1];
-      if (!p.b && !r.b && p.s === r.s && p.c + p.t.length === r.c && p.d === r.d && sameMarks(p.m, r.m)) {
-        out[out.length - 1] = { s: p.s, c: p.c, t: p.t.concat(r.t), b: null, m: p.m, d: p.d };
+      if (!p.b && !r.b && p.s === r.s && (join.length ? end : p.c + p.t.length) === r.c && p.d === r.d && sameMarks(p.m, r.m)) {
+        if (!join.length) join.push(p.t);
+        join.push(r.t); end = r.c + r.t.length;
         continue;
       }
+      close(); join = [];
       out.push(r);
     }
+    close();
     m.runs = out;
   }
   function withRun(r, k, v) { var x = { s: r.s, c: r.c, t: r.t, b: r.b, m: r.m, d: r.d }; x[k] = v; return x; }
@@ -276,6 +286,36 @@
     }
     return idStr(ROOT, 0);
   }
+  // span is what lies from item a to item b, both included, in the
+  // document's order: its first and last visible character (null if none is
+  // left) and its text, as span in live_model.go reads it (a line break where
+  // blocks part). null if m has no a, or no b at or after it.
+  function span(m, a, b) {
+    var pa = parseId(a), pb = parseId(b), on = false, brk = 0, first = null, last = null, text = ''; // brk: blocks begun since the last character, a line break each
+    if (!pa || !pb) return null;
+    for (var i = 0; i < m.runs.length; i++) {
+      var r = m.runs[i], k0 = 0, k1 = n(r);
+      if (!on) {
+        if (r.s !== pa.s || pa.c < r.c || pa.c >= r.c + n(r)) continue;
+        on = true; k0 = pa.c - r.c;
+      }
+      var end = r.s === pb.s && pb.c >= r.c && pb.c < r.c + n(r);
+      if (end) {
+        if (pb.c - r.c < k0) return null;
+        k1 = pb.c - r.c + 1;
+      }
+      if (r.d) { /* gone */ }
+      else if (r.b) { if (text !== '') brk++; }
+      else {
+        text += '\n'.repeat(brk); brk = 0;
+        text += r.t.slice(k0, k1).join('');
+        if (first === null) first = idStr(r.s, r.c + k0);
+        last = idStr(r.s, r.c + k1 - 1);
+      }
+      if (end) return { first: first, last: last, text: text };
+    }
+    return null;
+  }
   // spansOf compresses ids ("s.c") into [s, from, to] spans of consecutive counters.
   function spansOf(ids) {
     var out = [];
@@ -288,7 +328,7 @@
   }
 
   var api = { ROOT: ROOT, MAX_DEPTH: MAX_DEPTH, create: create, clone: clone, load: load, state: state, apply: apply, blocks: blocks,
-    effAttrs: effAttrs, canon: canon, hash: hash, visibleChars: visibleChars, counts: counts, okHref: okHref, visibleAt: visibleAt, spansOf: spansOf,
+    effAttrs: effAttrs, canon: canon, hash: hash, visibleChars: visibleChars, counts: counts, okHref: okHref, visibleAt: visibleAt, span: span, spansOf: spansOf,
     parseId: parseId, idStr: idStr, size: size, chars: chars, sameMarks: sameMarks };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LiveModel = api;

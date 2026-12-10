@@ -122,7 +122,7 @@ with sync_playwright() as p:
     check(of.evaluate("!!document.querySelector('h1') && !!document.querySelector('p.li-bullet') && !!document.querySelector('p.li-check') && !!document.querySelector('blockquote') && !!document.querySelector('pre code')"),
           "headings, lists, tasks, quotes and code render as such")
     check(owner.locator("#ver").text_content() == "Live", "the bar says Live: %r" % owner.locator("#ver").text_content())
-    check(owner.evaluate("document.getElementById('lvl').options[1].disabled"), "sharing offers no Interactor: it would only read (review round 11)")
+    check(owner.evaluate("document.getElementById('lvl').options[1].textContent") == "Commenter", "sharing offers commenters, not interactors")
     of.evaluate("window.__mark = 1")  # gone if the frame reloads
 
     # typing reaches the server
@@ -428,11 +428,11 @@ with sync_playwright() as p:
     of.evaluate("window.scrollTo(0, 300)")
     check(wait_for(lambda: owner.evaluate("window.__ys.some(y => y > 0)")), "the editor reports where it is scrolled")
     of.evaluate("window.scrollTo(0, 0)")
-    # sharing: no Interactor in any of the dialog's choices (review round 12)
+    # sharing: commenters in every one of the dialog's choices, never "Interactor"
     owner.click("#shareBtn")
     check(wait_for(lambda: owner.evaluate("document.querySelectorAll('#share select').length > 2")), "the share dialog lists the grants")
-    nint = owner.evaluate("[...document.querySelectorAll('#share select option')].filter(o => o.value === 'interact' && !o.disabled).length")
-    check(nint == 0, "no Interactor offered: %r" % nint)
+    names = owner.evaluate("[...new Set([...document.querySelectorAll('#share select option')].filter(o => o.value === 'interact').map(o => o.textContent))]")
+    check(names == ["Commenter"], "commenters offered: %r" % names)
     owner.keyboard.press("Escape")
     check(wait_for(lambda: text(ff) == text(of), 10), "both pages agree")
 

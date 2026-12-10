@@ -21,7 +21,12 @@ import (
 // the markdown is then found on the page (doctext.go). docs/comments.md has
 // the model and what it guarantees.
 //
-// For now only documents (markdown) have them: web/md.js draws them, and the
+// On a live document a thread is pinned to its words' first and last
+// character instead (A, B): characters keep their ids for good, so the
+// thread follows its words as people edit, with no versions involved. The
+// editor places it (web/live.js); docs/live.md has the details.
+//
+// Both kinds of document have them: web/comments.js draws them, and the
 // shell carries them between it and this API.
 
 type Comment struct {
@@ -34,6 +39,8 @@ type Comment struct {
 	Quote     string `json:"quote,omitempty"` // the words it was written on, as the page showed them
 	Start     int    `json:"-"`               // Start..End: the bytes of Version's markdown they came from
 	End       int    `json:"-"`
+	A         string `json:"a,omitempty"` // on a live document (Version 0): the words' first and last character
+	B         string `json:"b,omitempty"`
 	Resolved  int64  `json:"resolved,omitempty"` // when the thread was resolved; 0 = open
 	Edited    int64  `json:"edited,omitempty"`   // when the body was last changed; 0 = never
 	CreatedAt int64  `json:"created_at"`
@@ -61,12 +68,12 @@ const (
 // ---- store ----
 
 const commentCols = `c.id, c.parent_id, c.author_id, COALESCE(u.name, ''), COALESCE(u.email, ''), c.body, c.version,
-	c.quote, c.src_start, c.src_end, c.resolved_at, c.edited_at, c.created_at`
+	c.quote, c.src_start, c.src_end, c.anchor_a, c.anchor_b, c.resolved_at, c.edited_at, c.created_at`
 
 func scanComment(sc interface{ Scan(...any) error }) (Comment, error) {
 	var c Comment
 	var name, email string
-	err := sc.Scan(&c.ID, &c.Parent, &c.AuthorID, &name, &email, &c.Body, &c.Version, &c.Quote, &c.Start, &c.End, &c.Resolved, &c.Edited, &c.CreatedAt)
+	err := sc.Scan(&c.ID, &c.Parent, &c.AuthorID, &name, &email, &c.Body, &c.Version, &c.Quote, &c.Start, &c.End, &c.A, &c.B, &c.Resolved, &c.Edited, &c.CreatedAt)
 	c.Author = (&User{Name: name, Email: email}).DisplayName()
 	return c, err
 }
@@ -114,8 +121,8 @@ func (s *Store) addComment(aid string, c *Comment) error {
 	}
 	// ids sort in the order comments were made, even within a second
 	c.ID, c.CreatedAt = "c_"+strconv.FormatInt(time.Now().UnixNano(), 36)+randID(3), now()
-	_, err := s.db.Exec(`INSERT INTO comments(id, artifact_id, parent_id, author_id, body, version, quote, src_start, src_end, resolved_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,0,?)`, c.ID, aid, c.Parent, c.AuthorID, c.Body, c.Version, c.Quote, c.Start, c.End, c.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO comments(id, artifact_id, parent_id, author_id, body, version, quote, src_start, src_end, anchor_a, anchor_b, resolved_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)`, c.ID, aid, c.Parent, c.AuthorID, c.Body, c.Version, c.Quote, c.Start, c.End, c.A, c.B, c.CreatedAt)
 	return err
 }
 
@@ -318,7 +325,7 @@ func (s *Server) commentTarget(w http.ResponseWriter, r *http.Request) (*Session
 	if a == nil {
 		return nil, nil, acc
 	}
-	if a.Kind != kindMarkdown || !mayComment(acc) {
+	if !isDoc(a.Kind) || !mayComment(acc) {
 		writeJSON(w, 403, map[string]string{"error": "not_permitted"})
 		return nil, nil, acc
 	}
@@ -342,6 +349,15 @@ func (s *Server) oldVersionOK(a *Artifact, acc Access, n int) bool {
 func (s *Server) apiComments(w http.ResponseWriter, r *http.Request) {
 	_, a, acc := s.commentTarget(w, r)
 	if a == nil {
+		return
+	}
+	if a.Kind == kindLive { // the editor places them itself, in the document as it is
+		cs, err := s.st.comments(a.ID)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"version": 0, "comments": cs})
 		return
 	}
 	n := a.Head
@@ -389,6 +405,8 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		Start   int    `json:"start"`
 		End     int    `json:"end"`
 		Quote   string `json:"quote"`
+		A       string `json:"a"` // on a live document, in place of version, start, end and quote
+		B       string `json:"b"`
 	}
 	if err := readBody(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -402,7 +420,33 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 429, map[string]string{"error": "too many comments, wait a little"})
 		return
 	}
-	if c.Parent == "" {
+	if c.Parent == "" && a.Kind == kindLive {
+		// The editor sends the words' first and last character. They are the
+		// server's once the editor's edits are: it sends them after those.
+		la, ok := parseLID(req.A)
+		lb, ok2 := parseLID(req.B)
+		if !ok || !ok2 {
+			writeJSON(w, 400, map[string]string{"error": "select up to 10000 characters of the document to comment on"})
+			return
+		}
+		d, err := s.liveLock(a.ID)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		q, ok := d.m.span(la, lb)
+		ok = ok && d.m.visibleChar(la) && d.m.visibleChar(lb)
+		d.mu.Unlock()
+		if !ok {
+			writeJSON(w, 409, map[string]string{"error": "that text changed meanwhile; select it again"})
+			return
+		}
+		if utf8.RuneCountInString(q) > maxCommentChars {
+			writeJSON(w, 400, map[string]string{"error": "select up to 10000 characters of the document to comment on"})
+			return
+		}
+		c.Version, c.A, c.B, c.Quote = 0, la.String(), lb.String(), q
+	} else if c.Parent == "" {
 		// The page sends the version it shows, where the words are in its text,
 		// and the words. Page and server read the text alike, so the words must
 		// be right there.

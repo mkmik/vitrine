@@ -132,6 +132,8 @@ body { margin: 0; background: var(--bg); color: var(--fg);
 .vc-i:hover { background: var(--soft); color: var(--fg) !important; }
 .vc-i.arm { color: #fff !important; background: #cf222e; }
 .vc-close { display: none; position: absolute; top: 8px; right: 8px; }
+#vc .vc-pin { position: absolute; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 50%; background: var(--bg); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12); }
+#vc .vc-pin[hidden] { display: none; }
 .vc-t { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vc-ed { color: var(--muted); font-size: 12.5px; }
 .vc-card.vc-done:not(.on) { opacity: 0.6; }

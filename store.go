@@ -174,6 +174,8 @@ CREATE TABLE IF NOT EXISTS comments (
   quote TEXT NOT NULL DEFAULT '',
   src_start INTEGER NOT NULL DEFAULT 0, -- the words, in bytes of that version's markdown
   src_end INTEGER NOT NULL DEFAULT 0,
+  anchor_a TEXT NOT NULL DEFAULT '', -- on a live document: the words' first and last character (ids)
+  anchor_b TEXT NOT NULL DEFAULT '',
   resolved_at INTEGER NOT NULL DEFAULT 0,
   edited_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -261,6 +263,16 @@ func migrate(db *sql.DB) error {
 	if !has {
 		if _, err := db.Exec(`ALTER TABLE thumbs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
+		}
+	}
+	for _, col := range []string{"anchor_a", "anchor_b"} { // one by one: a migration stopped between them is finished
+		if has, err = hasColumn(db, "comments", col); err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(`ALTER TABLE comments ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

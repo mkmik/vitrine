@@ -338,14 +338,13 @@
   document.querySelector('#history [data-close]').addEventListener('click', function () { $('history').hidden = true; });
 
   // share dialog
-  var INTERACT = A.kind === 'markdown' ? 'Commenter' : 'Interactor'; // on a document, interacting is commenting
+  var INTERACT = A.kind === 'markdown' || A.kind === 'live' ? 'Commenter' : 'Interactor'; // on a document, interacting is commenting
+  $('lvl').options[1].textContent = INTERACT;
   if (A.kind === 'markdown') {
-    $('lvl').options[1].textContent = INTERACT;
     $('lvlHint').textContent = 'Viewers only read the document; commenters can also read and add comments. A version other than “live” keeps showing that version, without comments.';
   }
-  if (A.kind === 'live') { // nothing between reading and editing here
-    $('lvl').options[1].hidden = $('lvl').options[1].disabled = true;
-    $('lvlHint').textContent = 'Viewers read it as it changes; editors write in it too. A version other than “live” keeps showing that saved version.';
+  if (A.kind === 'live') {
+    $('lvlHint').textContent = 'Viewers read it as it changes; commenters can also add comments; editors write in it too. A version other than “live” keeps showing that saved version, without comments.';
   }
   var ICON = {
     lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
@@ -384,14 +383,12 @@
     people.appendChild(row(el('span', { class: 'avatar me', text: initials(me.name || me.email || '?') }),
       el('div', {}, [me.name || me.email || 'You', el('span', { class: 'muted', text: ' (you)' })]), me.name ? me.email : '',
       [el('span', { class: 'muted small', text: 'Owner' })]));
-    // a live document has nothing between reading and editing: no Interactor, unless a grant already says it
-    var mid = function (l) { return A.kind !== 'live' || l === 'interact' ? [['interact', INTERACT]] : []; };
     gs.forEach(function (g) {
       if (g.audience.indexOf('email:') !== 0) return;
       var email = g.audience.slice(6);
       people.appendChild(row(el('span', { class: 'avatar', text: initials(email.split('@')[0]) }), el('div', { text: email }), '', [
         g.level === 'edit' ? null : sel(verOpts(g.pinned), g.pinned || 0, function (v) { share(email, g.level, +v); }),
-        sel([['view', 'Viewer']].concat(mid(g.level), [['edit', 'Editor'], ['none', 'Remove access']]), g.level,
+        sel([['view', 'Viewer'], ['interact', INTERACT], ['edit', 'Editor'], ['none', 'Remove access']], g.level,
           function (l) { share(email, l, l === 'edit' ? 0 : g.pinned || 0); })
       ]));
     });
@@ -403,11 +400,11 @@
     var setAud = function (a) {
       var drop = function (x) { return by[x] && x !== a ? share(x, 'none', 0) : null; };
       var lvl = cur ? cur.level : 'view';
-      if (a === 'public' && lvl === 'edit') lvl = A.kind === 'live' ? 'view' : 'interact';
+      if (a === 'public' && lvl === 'edit') lvl = 'interact';
       (a ? share(a, lvl, cur && lvl !== 'edit' ? cur.pinned || 0 : 0) : Promise.resolve())
         .then(function () { return drop('users'); }).then(function () { return drop('link'); }).then(function () { return drop('public'); }).catch(function () { });
     };
-    var lvls = [['view', 'Viewer']].concat(mid(cur && cur.level), aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
+    var lvls = [['view', 'Viewer'], ['interact', INTERACT]].concat(aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
     var auds = [['', 'Restricted'], ['users', org], ['link', org + ' with the link']];
     if (boot.public_sharing) auds.push(['public', 'Anyone with the link']);
     else if (aud === 'public') { // made before public sharing was turned off: it opens nothing now
@@ -476,14 +473,13 @@
       }
       switch (m.ev) {
         case 'hello':
-          var back = !!state.peer;
           // signed in as someone else meanwhile (another tab), or access changed since the page
           // was made: start afresh before anything goes out, so nothing is sent as the wrong person
           if ((m.uid || '') !== (boot.user ? boot.user.id : '') || m.level !== state.level || (m.pinned || 0) !== (state.pinned || 0)) {
             ws.onclose = null; ws.close(); location.reload(); return;
           }
           state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.title = m.title || state.title; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
-          if (back) loadNotes(); // back after a drop: changes may have been missed
+          loadNotes(); // changes may have been missed before it (a drop, a late first connection)
           queue.splice(0).forEach(function (s) { ws.send(s); });
           if (m.head > state.head) onHead(m.head);
           render();
@@ -678,7 +674,7 @@
     var m = ev.data;
     if (m && m.__vitrine_md === 1) { if (typeof m.y === 'number') mdPos = m; return; }
     if (m && m.__vitrine_open === 1 && typeof m.url === 'string') { openOut(m.url); return; }
-    if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown') onDoc(m); return; }
+    if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown' || A.kind === 'live') onDoc(m); return; }
     if (m && m.__vitrine_l === 1) { if (A.kind === 'live') onLive(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
     if (m.t === 'hello') {
@@ -779,18 +775,20 @@
   }
 
   // ---------------- comments (documents) ----------------
-  // A document's frame draws its comments (web/md.js) but has no network:
-  // the threads, placed in the version it shows, and every change go
-  // through here. While someone writes a comment there, a new version waits.
+  // A document's frame draws its comments (web/comments.js) but has no
+  // network: the threads, placed in the version it shows, and every change
+  // go through here. While someone writes a comment there, a new version
+  // waits. A live document has them in its editor, on the document as it is
+  // now (the editor places them); a saved copy of it shows none.
   // notesResolved: the reader asked to see resolved threads too (kept across versions).
   var docReady = false, docBusy = false, notesSeq = 0, notesResolved = false;
-  function mayComment() { return A.kind === 'markdown' && !!boot.user && (LV[state.level] || 0) >= LV.interact && !state.pinned; }
+  function mayComment() { return (A.kind === 'markdown' || liveNow()) && !!boot.user && (LV[state.level] || 0) >= LV.interact && !state.pinned; }
   function toDoc(m) { m.__vitrine_c = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
   function loadNotes() {
     if (!mayComment() || !docReady) return;
-    var n = state.shown, my = ++notesSeq; // only the latest answer counts
-    api('GET', '/api/artifacts/' + A.id + '/comments?v=' + n).then(function (j) {
-      if (my === notesSeq && n === state.shown && docReady) toDoc({ t: 'comments', list: j.comments, me: { id: boot.user.id, name: boot.user.name }, mod: LV[state.level] >= LV.edit, resolved: notesResolved });
+    var n = state.shown, my = ++notesSeq, live = liveNow(); // only the latest answer counts
+    api('GET', '/api/artifacts/' + A.id + '/comments' + (live ? '' : '?v=' + n)).then(function (j) {
+      if (my === notesSeq && (live ? liveNow() : n === state.shown) && docReady) toDoc({ t: 'comments', list: j.comments, me: { id: boot.user.id, name: boot.user.name }, mod: LV[state.level] >= LV.edit, resolved: notesResolved });
     }, function () { });
   }
   function onDoc(m) {
@@ -806,7 +804,8 @@
     if (m.t === 'show') { notesResolved = !!m.resolved; return; }
     if (!mayComment() || typeof m.ref !== 'number') return;
     var base = '/api/artifacts/' + A.id + '/comments', one = base + '/' + encodeURIComponent(String(m.id)), p;
-    if (m.t === 'add') p = api('POST', base, { body: m.body, parent: m.parent, version: state.shown, start: m.start, end: m.end, quote: m.quote });
+    if (m.t === 'add') p = api('POST', base, A.kind === 'live' ? { body: m.body, parent: m.parent, a: m.a, b: m.b }
+      : { body: m.body, parent: m.parent, version: state.shown, start: m.start, end: m.end, quote: m.quote });
     else if (m.t === 'resolve' || m.t === 'reopen') p = api('POST', one, { resolved: m.t === 'resolve' });
     else if (m.t === 'edit') p = api('POST', one, { body: m.body });
     else if (m.t === 'delete') p = api('DELETE', one);
