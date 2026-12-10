@@ -377,7 +377,7 @@ with sync_playwright() as p:
     # the server saves an edit but its answer is lost with the connection; typing on must still arrive
     caret(of, "offline words")
     net["deaf"] = True
-    owner.keyboard.type(" A1")
+    owner.keyboard.insert_text(" A1")  # one edit: the next waits for this one's answer, which never comes
     check(wait_for(lambda: "offline words A1" in server_md()), "the server has the edit it could not confirm")
     print("DEBUG deaf", of.evaluate("JSON.stringify({ready: __live.sync.ready, connected: __live.sync.connected, inflight: __live.sync.inflight, joining: __live.sync.joining, canEdit: __live.sync.canEdit, pending: __live.sync.pending.map(p => [p.sess, p.seq, p.sent, p.wire, JSON.stringify(p.op).slice(0, 80)])})"), status(of), server_md()[-200:], flush=True)
     net["down"] = True
@@ -464,7 +464,7 @@ with sync_playwright() as p:
     counts = lambda f: f.evaluate("[__live.sync.heals, __live.sync.resyncs]")
     check(counts(of) == [0, 0] and counts(ff) == [0, 0], "nothing corrected or loaded again: %s %s" % (counts(of), counts(ff)))
     for nm, fr in (("owner", of), ("friend", ff)):  # DEBUG
-        for h in fr.evaluate("window.__healLog || []"): print("HEAL", nm, json.dumps(h)[:20000], flush=True)
+        for h in fr.evaluate("window.__healLog || []"): print("HEAL", nm, json.dumps(h), flush=True)
     sleep(1.1)  # the server answers one hash check a second
     check(of.evaluate("__live.hash()") == {"rev": of.evaluate("__live.sync.rev"), "ok": True}, "the server's copy hashes the same")
     tool("update", id=aid, ops=[{"op": "insert", "markdown": "The end.", "at": "end"}])  # for the engines below
