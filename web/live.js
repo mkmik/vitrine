@@ -370,7 +370,7 @@
   }
 
   function dispatch(tr) {
-    var st = view.state.apply(tr);
+    var st0json = view.state.doc.toJSON(), st = view.state.apply(tr);
     view.updateState(st);
     if (tr.docChanged && !tr.getMeta('live')) {
       var ops = diffOps(sync.toks, docTokens(st.doc), changedRange(tr)), was = LM.counts(sync.local);
@@ -384,7 +384,7 @@
       ops.forEach(function (op) { queue(op, g); });
       var bs = LM.blocks(sync.local);
       sync.toks = modelTokens(bs);
-      if (!sameTokens(sync.toks, docTokens(view.state.doc))) { sync.heals++; render(true); } // the model shows it differently (a list depth, say)
+      if (!sameTokens(sync.toks, docTokens(view.state.doc))) { sync.heals++; (window.__healLog = window.__healLog || []).push({ pm: JSON.stringify(view.state.doc.toJSON()), model: JSON.stringify(build(bs).toJSON()), steps: JSON.stringify(tr.steps.map(function (x) { return x.toJSON(); })), ops: JSON.stringify(ops), before: JSON.stringify(st0json) }); render(true); } // the model shows it differently (a list depth, say)
     }
     if (tr.docChanged || tr.selectionSet) cursorSoon();
     paintBar();
