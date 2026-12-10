@@ -39,6 +39,7 @@ type rpcErr struct {
 
 const serverInstructions = `vitrine hosts artifacts at stable links: single-file HTML pages (explainers, diagrams, prototypes, interactive apps) and markdown documents (specs, PRDs, notes, reports), which vitrine renders itself.
 Create one with create (pass html for a page, markdown for a document) and give the user the link. To iterate, use edit (exact find-and-replace) or rewrite (whole page), always passing base_version = the version you last saw; open views reload by themselves. When the user pastes a link, call read first.
+A live document (create with live: true) is one people edit together in the browser as it changes; agents change it with update, which needs no base_version. Call guide with topic live before editing one.
 Pages can keep shared data (db: a last-writer-wins document store; for counters or co-editing, one document per writer, merged on read), see who else is here (room), call a model (sample) and know the viewer (user) through await claude.use(name), the same API as Claude artifacts. Call guide before writing a page that uses them.`
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +238,7 @@ func toolDefs() []map[string]any {
 	idArg := str("Artifact id, or any link to it (a pasted URL works).")
 	return []map[string]any{
 		{"name": "guide", "description": "Runtime docs for artifact pages: page rules, the CDN allowlist, and the db / room / sample / user capabilities behind await claude.use(name), with patterns. Call before writing a page that keeps data, shows other viewers, or calls a model.",
-			"inputSchema": schema(map[string]any{"topic": map[string]any{"type": "string", "enum": []string{"overview", "markdown", "page", "db", "room", "sample", "user", "patterns", "all"}, "description": "Default overview."}}),
+			"inputSchema": schema(map[string]any{"topic": map[string]any{"type": "string", "enum": []string{"overview", "markdown", "live", "page", "db", "room", "sample", "user", "patterns", "all"}, "description": "Default overview."}}),
 			"annotations": readOnly},
 		{"name": "create", "description": "Create a new artifact. Pass exactly one of: html (one self-contained HTML page) or markdown (a document: GitHub-flavored markdown with tables, task lists, footnotes and ```mermaid diagrams, rendered by vitrine). Returns its stable link (give it to the user) and version 1. HTML pages can use shared storage, presence and AI through claude.use(): call guide first for those; their scripts and styles load only from the CDN allowlist. Prefer markdown for writing that people read and keep (specs, plans, notes, reports).",
 			"inputSchema": schema(map[string]any{
@@ -246,17 +247,45 @@ func toolDefs() []map[string]any {
 				"markdown":     str("The complete markdown text (for a document)."),
 				"description":  str("Optional one-line description, used in listings and search."),
 				"capabilities": map[string]any{"type": "object", "description": `HTML pages only. Optional declaration, e.g. {"db":{},"user":{"scopes":["profile"]},"room":{},"sample":{}}. See guide.`},
+				"live":         map[string]any{"type": "boolean", "description": "With markdown: make a live document, which people edit together in the browser and you change with update. Only when the user asks for a live document (or one to edit together); otherwise a document is markdown. See guide topic live."},
 			})},
-		{"name": "read", "description": "Read an artifact: its kind (html or markdown), the content of its head (or a given version), the head version, title and capabilities. Call this when the user pastes a link, and before editing an artifact you did not just write.",
-			"inputSchema": schema(map[string]any{"id": idArg, "version": num("Optional version; default the head.")}, "id"),
+		{"name": "read", "description": "Read an artifact: its kind (html, markdown or live), the content of its head (or a given version), the head version, title and capabilities. Call this when the user pastes a link, and before editing an artifact you did not just write. A live document comes as blocks with ids and hashes, as it is this moment (rev); the options below apply to live documents only.",
+			"inputSchema": schema(map[string]any{"id": idArg, "version": num("Optional version; default the head (for a live document: as it is now)."),
+				"outline":   map[string]any{"type": "boolean", "description": "Live: cut long blocks to their first line."},
+				"block":     str("Live: only this block id."),
+				"find":      str("Live: only blocks whose text contains these words (case ignored)."),
+				"since_rev": num("Live: only blocks changed since this rev, and <gone id/> for blocks deleted since."),
+				"at_rev":    num("Live: the document as it was at this rev."),
+			}, "id"),
 			"annotations": readOnly},
+		{"name": "update", "description": "Change a live document while people edit it: a list of steps, applied in order, all or none. No base_version: words are found by what they say and blocks by id, so others' edits elsewhere don't get in the way. Whole-block replace and delete need if_hash or if_rev from your read (or force). Returns each touched block's id, h and markdown. See guide topic live.",
+			"inputSchema": schema(map[string]any{"id": idArg,
+				"ops": map[string]any{"type": "array", "description": "Steps, in order.", "items": schema(map[string]any{
+					"op":       map[string]any{"type": "string", "enum": []string{"insert", "replace", "delete", "set", "format"}},
+					"find":     str("Words inside one block as people see them (no markdown syntax). replace/delete/format these words."),
+					"nth":      num("Which match of find, from 1, when it occurs more than once."),
+					"with":     str("replace with find: the new words (plain text; they keep the marks of the first word replaced)."),
+					"block":    str("A block id from read: replace/delete/set/format the whole block."),
+					"blocks":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Several consecutive block ids, in order."},
+					"markdown": str("insert, or replace by block: the new blocks as markdown."),
+					"after":    str("insert after this block id."),
+					"before":   str("insert before this block id."),
+					"at":       map[string]any{"type": "string", "enum": []string{"start", "end"}, "description": "insert at the start or end (default end)."},
+					"if_hash":  str("Guard: the block's h from your read."),
+					"if_rev":   num("Guard: the rev of your read; refused if the block changed since."),
+					"force":    map[string]any{"type": "boolean", "description": "Overwrite whole blocks without a guard."},
+					"attrs":    map[string]any{"type": "object", "description": `set: {"type":"p|h|code|quote|hr|pending","level":1-6,"lang":"go","list":"bullet|ordered|check","depth":0-8,"checked":true,"intent":"..."}; null removes one.`},
+					"mark":     map[string]any{"type": "string", "enum": []string{"strong", "em", "code", "strike", "link"}},
+					"value":    map[string]any{"description": "format: true (or the URL for link); false removes the mark."},
+				}, "op")},
+			}, "id", "ops")},
 		{"name": "edit", "description": "Change an artifact's content (HTML or markdown text) with exact find-and-replace edits, applied in order. Each old_text must occur exactly once; all edits apply or none do. Creates a new version; open views reload. base_version must be the head you last saw, or the call is refused with the current head.",
 			"inputSchema": schema(map[string]any{
 				"id": idArg, "base_version": num("The version these edits apply to (the head)."),
 				"edits": map[string]any{"type": "array", "items": schema(map[string]any{"old_text": str("Exact text to replace."), "new_text": str("Replacement (may be empty).")}, "old_text", "new_text")},
 				"title": str("Optional new title."),
 			}, "id", "base_version", "edits")},
-		{"name": "rewrite", "description": "Replace an artifact's whole content, creating a new version; open views reload. Pass html for an html artifact or markdown for a markdown one (the kind cannot change). base_version must be the head you last saw.",
+		{"name": "rewrite", "description": "Replace an artifact's whole content, creating a new version; open views reload. Pass html for an html artifact or markdown for a markdown or live one (the kind cannot change). base_version must be the head you last saw; for a live document, the rev of your read.",
 			"inputSchema": schema(map[string]any{"id": idArg, "base_version": num("The head you last saw."), "html": str("The complete new HTML (html artifacts)."), "markdown": str("The complete new markdown (markdown artifacts)."), "title": str("Optional new title."), "description": str("Optional new description.")}, "id", "base_version")},
 		{"name": "list", "description": "List artifacts you own or that are shared with you, newest first.",
 			"inputSchema": schema(map[string]any{"limit": num("Default 30, max 200."), "before": num("Pagination: updated_at of the last item seen.")}),
@@ -316,6 +345,9 @@ type toolArgs struct {
 	Op           string          `json:"op"`
 	Data         map[string]any  `json:"data"`
 	Confirm      string          `json:"confirm"`
+	Live         bool            `json:"live"`
+	Ops          []UpdateOp      `json:"ops"`
+	liveReadArgs
 }
 
 func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.RawMessage) (res *toolResult) {
@@ -358,12 +390,21 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if e != nil {
 			return e
 		}
+		if a.Live {
+			if kind != kindMarkdown {
+				return toolError("invalid_argument", "a live document starts from markdown", nil)
+			}
+			kind = kindLive
+		}
 		art, warnings, err := s.opCreate(p, kind, deref(a.Title), deref(a.Description), text, a.Capabilities)
 		if err != nil {
 			return errResult(err)
 		}
 		out := s.artifactSummary(art)
 		out["note"] = fmt.Sprintf("Give the user the url. To change it later, call edit or rewrite with base_version %d.", art.Head)
+		if kind == kindLive {
+			out["note"] = "Give the user the url. To change it, read it (for block ids) and call update; see guide topic live."
+		}
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
@@ -382,9 +423,25 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if n == 0 {
 			n = refN
 		}
-		shown, _, ok := s.resolveView(art, acc, n)
+		shown, follow, ok := s.resolveView(art, acc, n)
 		if !ok {
 			return toolError("not_permitted", fmt.Sprintf("version %d is not visible to you", n), nil)
+		}
+		if art.Kind == kindLive && follow {
+			if a.AtRev != nil && acc.Level < lvEdit {
+				return toolError("not_permitted", "at_rev shows the document's history, which needs edit access", nil)
+			}
+			sum, doc, err := s.liveRead(art.ID, a.liveReadArgs)
+			if err != nil {
+				return errResult(err)
+			}
+			out := s.artifactSummary(art)
+			for k, v := range sum {
+				out[k] = v
+			}
+			out["access"] = levelName(acc.Level)
+			out["note"] = "A live document, as it is now. Change it with update (find words, or name blocks by id; whole-block changes pass if_hash = the block's h). Versions are saved copies; rewrite takes base_version = rev."
+			return textResult(out, doc)
 		}
 		html, err := s.st.versionHTML(art.ID, shown)
 		if err != nil {
@@ -394,7 +451,9 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		out["head"] = art.Head
 		out["version"] = shown
 		out["access"] = levelName(acc.Level)
-		if shown != art.Head {
+		if art.Kind == kindLive {
+			out["note"] = fmt.Sprintf("This is version %d, a saved copy of a live document. To change the document, read it without a version: update works on it as it is now, and rewrite takes base_version = the rev that read gives.", shown)
+		} else if shown != art.Head {
 			out["note"] = fmt.Sprintf("This is version %d; the head is %d. Edits must use base_version %d.", shown, art.Head, art.Head)
 		}
 		return textResult(out, html)
@@ -408,6 +467,19 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 			return errResult(err)
 		}
 		return textResult(map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head, "applied": len(a.Edits)})
+	case "update":
+		art, _, err := s.loadForAgent(p, a.ID, lvEdit)
+		if err != nil {
+			return errResult(err)
+		}
+		if art.Kind != kindLive {
+			return toolError("invalid_argument", art.ID+" is not a live document: change it with edit or rewrite", nil)
+		}
+		out, err := s.liveUpdate(p, art.ID, a.Ops)
+		if err != nil {
+			return errResult(err)
+		}
+		return textResult(out)
 	case "rewrite":
 		base, e := needBase()
 		if e != nil {
@@ -417,11 +489,15 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if ce != nil {
 			return ce
 		}
-		art, err := s.opRewrite(p, a.ID, base, kind, text, a.Title, a.Description)
+		art, rev, err := s.opRewrite(p, a.ID, base, kind, text, a.Title, a.Description)
 		if err != nil {
 			return errResult(err)
 		}
-		return textResult(map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head})
+		out := map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head}
+		if art.Kind == kindLive {
+			out["rev"] = rev
+		}
+		return textResult(out)
 	case "list", "search":
 		lim := a.Limit
 		if lim == 0 {
@@ -603,8 +679,11 @@ func (s *Server) apiTool(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(res.Content) > 1 && tool == "read" {
 			key := "html"
-			if r, ok := out["result"].(map[string]any); ok && r["kind"] == kindMarkdown {
+			if r, ok := out["result"].(map[string]any); ok && isDoc(fmt.Sprint(r["kind"])) {
 				key = "markdown"
+				if _, live := r["rev"]; live {
+					key = "document"
+				}
 			}
 			out[key] = res.Content[1]["text"]
 		}

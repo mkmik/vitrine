@@ -34,7 +34,7 @@ st, h, body = rpc("initialize", {}, tok="bogus")
 check(st == 401 and "resource_metadata" in h.get("Www-Authenticate", h.get("WWW-Authenticate", "")), "401 with resource_metadata")
 st, h, res = rpc("tools/list")
 names = [t["name"] for t in res["result"]["tools"]]
-check(len(names) == 15, "tools/list: " + ",".join(names))
+check(len(names) == 16, "tools/list: " + ",".join(names))
 real, sid = sid, "made-up"
 st, h, body = rpc("tools/list")
 sid = real

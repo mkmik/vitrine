@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -184,6 +185,23 @@ CREATE TABLE IF NOT EXISTS deltas (
   version INTEGER NOT NULL,
   data TEXT NOT NULL,
   PRIMARY KEY (artifact_id, version)
+);
+-- live documents: every operation in order, and snapshots to start from (live.go)
+CREATE TABLE IF NOT EXISTS live_ops (
+  artifact_id TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  sess TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  op TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (artifact_id, rev)
+);
+CREATE TABLE IF NOT EXISTS live_snaps (
+  artifact_id TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, rev)
 );
 `
 
@@ -387,8 +405,11 @@ func (s *Store) session(token string) (*Session, error) {
 	var uid, csrf string
 	var exp int64
 	err := s.db.QueryRow(`SELECT user_id, csrf, expires_at FROM sessions WHERE token_hash=?`, hashToken(token)).Scan(&uid, &csrf, &exp)
-	if err != nil || exp < now() {
+	if err == sql.ErrNoRows || err == nil && exp < now() {
 		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err // the database, not the session: it may be back in a moment
 	}
 	u, err := s.userByID(uid)
 	if err != nil {
@@ -633,7 +654,6 @@ func (s *Store) setMeta(id string, title, desc *string) (*Artifact, error) {
 	if desc != nil {
 		a.Description = noNUL(*desc)
 	}
-	html, _ := s.versionHTML(id, a.Head)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -642,7 +662,10 @@ func (s *Store) setMeta(id string, title, desc *string) (*Artifact, error) {
 	if _, err := tx.Exec(`UPDATE artifacts SET title=?, description=?, updated_at=? WHERE id=?`, a.Title, a.Description, now(), id); err != nil {
 		return nil, err
 	}
-	s.indexFTS(tx, a, html)
+	// the body stays as the last version wrote it: read here, it could be older by the commit
+	if _, err := tx.Exec(`UPDATE artifacts_fts SET title=?, description=? WHERE id=?`, a.Title, a.Description, id); err != nil {
+		return nil, err
+	}
 	return a, tx.Commit()
 }
 
@@ -653,8 +676,10 @@ func (s *Store) setCapabilities(id string, caps json.RawMessage) error {
 
 func (s *Store) versionHTML(id string, n int) (string, error) {
 	var b []byte
-	if err := s.db.QueryRow(`SELECT html FROM versions WHERE artifact_id=? AND n=?`, id, n).Scan(&b); err != nil {
+	if err := s.db.QueryRow(`SELECT html FROM versions WHERE artifact_id=? AND n=?`, id, n).Scan(&b); err == sql.ErrNoRows {
 		return "", errNotFound
+	} else if err != nil {
+		return "", err
 	}
 	h, err := gunz(b)
 	return string(h), err
@@ -675,6 +700,17 @@ func (s *Store) versions(id string) ([]VersionInfo, error) {
 	return out, nil
 }
 
+// liveRemove deletes a live document's operations and snapshots: after a
+// delete, for any a push stored while the delete was under way.
+func (s *Store) liveRemove(id string) error {
+	for _, q := range []string{`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`} {
+		if _, err := s.db.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) deleteArtifact(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -683,7 +719,8 @@ func (s *Store) deleteArtifact(id string) error {
 	defer tx.Rollback()
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
 		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
-		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`} {
+		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`,
+		`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}
@@ -706,7 +743,7 @@ type ListItem struct {
 // ListFilter narrows a listing. Zero values mean "any".
 type ListFilter struct {
 	Owner   string // "mine" or "shared"
-	Kind    string // kindHTML or kindMarkdown
+	Kind    string // kindHTML, kindMarkdown or kindLive
 	Folder  string // a folder id, or "none" for artifacts in no folder
 	Starred bool   // only those the user starred, in any folder
 }
@@ -796,7 +833,15 @@ func (s *Store) listFor(u *User, query string, limit int, before int64, f ListFi
 		a.Capabilities = json.RawMessage(caps)
 		out = append(out, li)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || query == "" {
+		return out, err
+	}
+	rows.Close()
+	// search reads the head: not for one who sees an older version
+	return slices.DeleteFunc(out, func(li ListItem) bool {
+		acc := s.accessFor(li.Artifact, u)
+		return acc.Pinned != 0 && acc.Pinned != li.Head
+	}), nil
 }
 
 // ---- stars ----

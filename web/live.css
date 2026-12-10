@@ -1,0 +1,75 @@
+/* live documents (web/live.js), on top of md.css */
+.ProseMirror { position: relative; outline: none; white-space: pre-wrap; white-space: break-spaces; word-wrap: break-word;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0; -webkit-font-variant-ligatures: none; }
+.ProseMirror pre { white-space: pre-wrap; }
+.ProseMirror pre code { white-space: inherit; }
+.ProseMirror-hideselection *::selection { background: transparent; }
+.ProseMirror-hideselection { caret-color: transparent; }
+.ProseMirror [draggable][contenteditable=false] { user-select: text; }
+.ProseMirror-selectednode { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ProseMirror-gapcursor { display: none; pointer-events: none; position: absolute; }
+.ProseMirror-gapcursor:after { content: ""; display: block; position: absolute; top: -2px; width: 20px; border-top: 1px solid var(--fg);
+  animation: ProseMirror-cursor-blink 1.1s steps(2, start) infinite; }
+@keyframes ProseMirror-cursor-blink { to { visibility: hidden; } }
+.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+.md p.loading { color: var(--muted); }
+
+/* the toolbar */
+.lbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 12px;
+  background: var(--bg); border-bottom: 1px solid var(--line); font-size: 14px; }
+.lbar[hidden] { display: none; }
+.lbar button { min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--fg);
+  font: 600 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; cursor: pointer; }
+.lbar button:hover { background: var(--soft); }
+.lbar button.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.lbar button:disabled { opacity: 0.35; cursor: default; background: none; }
+.lbar .b-em { font-style: italic; }
+.lbar .b-strike { text-decoration: line-through; }
+.lbar .b-code, .lbar .b-codeblock { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.lbar i { width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
+.lbar .linkin { flex: 1 1 220px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+  color: var(--fg); font: inherit; }
+.lbar .linkin[hidden] { display: none; }
+.lbar .status { margin-left: auto; padding-left: 12px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.lbar .status.off { color: #bf8700; }
+
+/* lists: one block per item, indented by depth, the marker drawn in front */
+.md .li { position: relative; margin-top: 0; margin-bottom: 0.25em; }
+.md .li:not(:has(+ .li)) { margin-bottom: 1em; }
+.md .li[data-depth="0"] { margin-left: 1.8em; } .md .li[data-depth="1"] { margin-left: 3.4em; }
+.md .li[data-depth="2"] { margin-left: 5em; } .md .li[data-depth="3"] { margin-left: 6.6em; }
+.md .li[data-depth="4"] { margin-left: 8.2em; } .md .li[data-depth="5"] { margin-left: 9.8em; }
+.md .li[data-depth="6"] { margin-left: 11.4em; } .md .li[data-depth="7"] { margin-left: 13em; }
+.md .li[data-depth="8"] { margin-left: 14.6em; }
+.md .lm { position: absolute; left: -1.6em; width: 1.4em; text-align: right; padding-right: 0.3em; color: var(--muted);
+  user-select: none; font-variant-numeric: tabular-nums; font-weight: 400; font-style: normal; font-size: 1rem; }
+.md pre .lm { top: 14px; }
+.md .lm-check { left: -1.5em; top: 0.3em; width: 1em; height: 1em; padding: 0; border: 1.5px solid var(--muted); border-radius: 3px;
+  cursor: pointer; line-height: 1; }
+.md h1 .lm-check, .md h2 .lm-check, .md h3 .lm-check { top: 0.15em; }
+.md .lm-check.on { background: var(--accent); border-color: var(--accent); }
+.md .lm-check.on::after { content: ""; position: absolute; left: 0.28em; top: 0.08em; width: 0.25em; height: 0.5em;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.md .li-check.done { color: var(--muted); text-decoration: line-through; }
+
+/* a divider, and a place an agent is still writing */
+.md div.hr { padding: 0.9em 0; margin: 0.4em 0; }
+.md div.hr hr { margin: 0; }
+.md .pending { margin: 0 0 1em; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); font-style: italic;
+  background: linear-gradient(90deg, var(--soft) 25%, var(--bg) 50%, var(--soft) 75%); background-size: 200% 100%;
+  animation: lpending 1.6s linear infinite; }
+.md .pending::before { content: attr(data-intent); }
+@keyframes lpending { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .md .pending { animation: none; } }
+
+/* the empty document's hint */
+.md .empty::before { content: attr(data-hint); position: absolute; color: var(--muted); pointer-events: none; }
+
+/* others' cursors and selections */
+.rcaret { position: relative; margin: 0 -1px; border-left: 2px solid; pointer-events: none; }
+.rcaret .rname { position: absolute; left: -2px; bottom: 100%; padding: 1px 5px; border-radius: 4px 4px 4px 0; color: #fff; font: 600 11px/1.4 -apple-system, sans-serif;
+  font-style: normal; white-space: nowrap; user-select: none; opacity: 0.92; }
+.rcaret.agent .rname::before { content: "✦ "; }
+.rsel { border-radius: 2px; }
+
+@media print { .lbar, .rcaret, .md .lm-check { display: none; } }

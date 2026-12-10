@@ -60,14 +60,48 @@
   var face = el('img', { src: me.avatar, alt: '', width: '28', height: '28' });
   face.addEventListener('error', function () { face.replaceWith(el('span', { text: (who || me.email).charAt(0).toUpperCase() })); });
   var userBtn = el('button', { class: 'avatar', title: me.email, 'aria-label': 'Account: ' + me.email, popovertarget: 'usermenu' }, [face]);
+  // unsent counts live documents' edits this browser keeps (shell.js onLive) that may not have reached the server
+  function unsent() {
+    return new Promise(function (res) {
+      try {
+        var r = indexedDB.open('vitrine');
+        r.onerror = r.onblocked = function () { res(0); };
+        r.onsuccess = function () {
+          var db = r.result;
+          if (!db.objectStoreNames.contains('live')) { db.close(); return res(0); }
+          var q = db.transaction('live').objectStore('live').getAll(IDBKeyRange.bound(me.id + '|', me.id + '|\uffff'));
+          q.onerror = function () { db.close(); res(0); };
+          q.onsuccess = function () { db.close(); res(q.result.reduce(function (n, x) { return n + (x.pending || []).length; }, 0)); };
+        };
+      } catch (e) { res(0); }
+    });
+  }
+  // forgetMine deletes what this browser keeps for this account; another's unsent edits stay theirs
+  function forgetMine() {
+    return new Promise(function (res) {
+      try {
+        var r = indexedDB.open('vitrine');
+        r.onerror = function () { res(); };
+        r.onsuccess = function () {
+          var db = r.result, names = [].filter.call(db.objectStoreNames, function (n) { return n === 'snaps' || n === 'live'; });
+          if (!names.length) { db.close(); return res(); }
+          var tx = db.transaction(names, 'readwrite');
+          names.forEach(function (n) { tx.objectStore(n).delete(IDBKeyRange.bound(me.id + '|', me.id + '|\uffff')); });
+          tx.oncomplete = tx.onabort = function () { db.close(); res(); };
+        };
+      } catch (e) { res(); }
+    });
+  }
   function signOut() {
     // leaves even if the request fails (an expired session answers 401): the server side is gone either way
     var done = function (j) {
-      try { indexedDB.deleteDatabase('vitrine'); } catch (e) { }
       var leave = function () { location.href = (j && j.next) || '/?signed_out'; };
-      forgetPages().then(leave, leave);
+      Promise.all([forgetMine(), forgetPages()]).then(leave, leave);
     };
-    api('POST', '/auth/logout').then(done, function () { done(); });
+    unsent().then(function (n) {
+      if (n && !confirm('Some edits to live documents made in this browser may not have reached the server yet. Open those documents while online to send them. Signing out deletes them. Sign out anyway?')) return;
+      api('POST', '/auth/logout').then(done, function () { done(); });
+    });
   }
   var userMenu = el('div', { class: 'menu usermenu', id: 'usermenu', popover: '' }, [
     who ? el('div', { class: 'menu-name', text: who }) : null,
@@ -117,7 +151,7 @@
   }
   function fail(e) { alert(e.message); }
 
-  // what is shown lives in the URL: ?q=&owner=mine|shared&kind=html|markdown&folder=<id>&starred=1
+  // what is shown lives in the URL: ?q=&owner=mine|shared&kind=html|markdown|live&folder=<id>&starred=1
   var st;
   function readURL() {
     var p = new URLSearchParams(location.search);
@@ -145,7 +179,7 @@
     if (st.q) { search.value = st.q = ''; writeURL(); load(); }
   });
   var filterBtn = iconBtn(I.filter, 'Filter by type', function () {
-    openMenu(filterBtn, [{ head: 'Type' }].concat([['', 'All types'], ['html', 'Pages'], ['markdown', 'Documents']].map(function (k) {
+    openMenu(filterBtn, [{ head: 'Type' }].concat([['', 'All types'], ['html', 'Pages'], ['markdown', 'Markdown'], ['live', 'Live documents']].map(function (k) {
       return { label: k[1], check: st.kind === k[0], act: function () { st.kind = k[0]; writeURL(); load(); } };
     })));
   });
@@ -285,7 +319,7 @@
         el('div', { class: 'card-title', text: it.title }),
         it.description ? el('p', { class: 'muted small desc', text: it.description }) : null,
         snip,
-        el('div', { class: 'meta' }, [el('span', { class: 'muted small', text: (it.kind === 'markdown' ? 'Doc · ' : '') + ago(it.updated_at) }), badge(it)])
+        el('div', { class: 'meta' }, [el('span', { class: 'muted small', text: (it.kind === 'markdown' ? 'Markdown · ' : it.kind === 'live' ? 'Live doc · ' : '') + ago(it.updated_at) }), badge(it)])
       ])
     ]);
     var c = el('div', { class: 'cell' }, [card]);
@@ -326,7 +360,7 @@
   // A document is static (no scripts of its own), so it still shows itself, scaled down.
   function preview(it) {
     if (it.thumb_img) return el('img', { src: '/a/' + it.id + '/thumb?v=' + it.thumb_img, alt: '', loading: 'lazy', draggable: 'false' });
-    if (it.kind !== 'markdown') return null;
+    if (it.kind !== 'markdown' && it.kind !== 'live') return null;
     return el('iframe', { src: '/c/' + it.id + '/0?raw=1' + (it.thumb_y ? '&vy=' + it.thumb_y : ''), loading: 'lazy', tabindex: '-1', 'aria-hidden': 'true',
       sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
   }
@@ -423,7 +457,7 @@
     folders.forEach(function (f) { items.push({ label: f.name, icon: I.folder, check: it.folder === f.id, act: function () { fileTo(it, f.id, c); } }); });
     items.push({ label: 'New folder…', icon: I.newFolder, act: function () { newFolder().then(function (f) { fileTo(it, f.id, c); }, function () { }); } });
     if (it.folder) items.push({ sep: true }, { label: 'Remove from folder', icon: I.out, act: function () { fileTo(it, '', c); } });
-    if (it.kind === 'markdown') items.push({ sep: true }, { label: 'Copy as Markdown', icon: I.copy, act: function () { copyMarkdown(it); } });
+    if (it.kind !== 'html') items.push({ sep: true }, { label: 'Copy as Markdown', icon: I.copy, act: function () { copyMarkdown(it); } });
     if (it.level === 'owner') items.push({ sep: true }, { label: 'Delete', icon: I.trash, danger: true, act: function () {
       if (!confirm('Delete "' + it.title + '"? Its link stops working for everyone. This cannot be undone.')) return;
       api('DELETE', '/api/artifacts/' + it.id).then(function () { c.remove(); }, fail);

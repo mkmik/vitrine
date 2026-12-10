@@ -13,8 +13,16 @@
     try { restarted = sessionStorage.getItem('vitrine.stale') === location.pathname; sessionStorage.removeItem('vitrine.stale'); } catch (x) { }
     navigator.serviceWorker.onmessage = function (e) {
       if (e.data !== 'stale' || restarted) return;
-      try { sessionStorage.setItem('vitrine.stale', location.pathname); } catch (x) { }
-      location.reload();
+      var again = function () {
+        try { sessionStorage.setItem('vitrine.stale', location.pathname); } catch (x) { }
+        location.reload();
+      };
+      // a live document's editor shows it as it is now whatever the page says (access changes come by
+      // hello; no access at all, by the socket's refusal below): only the session's token may be newer
+      if (A.kind === 'live' && A.follow && !A.pinned) return api('GET', '/api/me').then(function (j) {
+        if ((j.user ? j.user.id : '') !== (boot.user ? boot.user.id : '')) again(); else boot.csrf = j.csrf;
+      }, function () { });
+      again();
     };
     navigator.serviceWorker.register('/sw.js').catch(function () { });
   }
@@ -57,20 +65,21 @@
     $('delBtn').hidden = lv < LV.owner;
     $('edited').textContent = state.updated ? 'Edited ' + fmtTime(state.updated) : '';
     var label = 'v' + state.shown;
-    if (state.pinned) label += ' · pinned';
+    if (liveNow()) label = 'Live';
+    else if (state.pinned) label += ' · pinned';
     else if (state.shown !== state.head) label += ' of ' + state.head;
     $('ver').textContent = label;
     $('historyBtn').hidden = lv < LV.edit;
     $('shareBtn').hidden = lv < LV.owner;
     $('copyBtn').hidden = lv >= LV.owner;
-    $('autoWrap').hidden = !state.follow;
+    $('autoWrap').hidden = !state.follow || A.kind === 'live';
     $('auto').checked = auto;
     $('raw').href = '/a/' + A.id + '/raw' + (state.follow ? '' : '/v/' + state.shown);
     $('src').href = '/a/' + A.id + '/source' + (state.follow ? '' : '/v/' + state.shown);
-    $('src').title = A.kind === 'markdown' ? 'Markdown source' : 'Page source';
+    $('src').title = A.kind === 'html' ? 'Page source' : 'Markdown source';
     $('rawItem').href = $('raw').href;
     $('srcItem').href = $('src').href;
-    $('mdItem').hidden = A.kind !== 'markdown';
+    $('mdItem').hidden = A.kind === 'html';
     var b = $('badge');
     if (state.pendingHead && state.follow) { b.hidden = false; b.textContent = 'New version v' + state.pendingHead + ' — refresh'; }
     else if (!state.follow && !state.pinned && state.head > state.shown && lv >= LV.edit) { b.hidden = false; b.textContent = 'Latest is v' + state.head; }
@@ -97,7 +106,10 @@
     if (mdPos && mdPos.y > 0) {
       at = '&vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
     }
-    frame.src = '/c/' + A.id + '/' + n + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
+    if (liveOn && state.connected) wsSend({ op: 'live.leave' }).catch(function () { });
+    liveOn = false; liveGen++; // what the editor asked for, or is about to get, belongs to the page being left
+    // a live document's editor is version 0: the document as it is now
+    frame.src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
     render();
   }
   function goVersion(n, follow) {
@@ -224,7 +236,7 @@
   $('thumbView').addEventListener('click', function () {
     if (saving) return;
     $('thumbErr').textContent = '';
-    if (A.kind === 'markdown') return choose({ y: mdPos ? mdPos.y : 0 });
+    if (A.kind !== 'html') return choose({ y: mdPos ? mdPos.y : 0 });
     autoSnap = 0;
     var paper = $('thumbPrev').querySelector('.paper'), id = snapping = Date.now();
     syncSave();
@@ -304,11 +316,17 @@
     var ol = $('versions'); ol.textContent = 'Loading…';
     api('GET', '/api/artifacts/' + A.id + '/history').then(function (j) {
       ol.textContent = '';
+      // a live document's versions are saved copies, each opened as it was, the latest too; Live is the document now
+      var live = A.kind === 'live', now = live && state.follow;
+      if (live) ol.appendChild(el('li', { class: now ? 'cur' : '' }, [
+        el('button', { class: 'link', text: 'Live', onclick: function () { goVersion(j.head, true); openHistory(); } }),
+        el('span', { class: 'muted small', text: 'as it is now, with edits not saved as a version yet' })
+      ]));
       j.versions.forEach(function (v) {
-        ol.appendChild(el('li', { class: v.version === state.shown ? 'cur' : '' }, [
-          el('button', { class: 'link', text: 'v' + v.version + (v.version === j.head ? ' (latest)' : ''), onclick: function () { goVersion(v.version, v.version === j.head); openHistory(); } }),
+        ol.appendChild(el('li', { class: v.version === state.shown && !now ? 'cur' : '' }, [
+          el('button', { class: 'link', text: 'v' + v.version + (v.version === j.head ? ' (latest)' : ''), onclick: function () { goVersion(v.version, v.version === j.head && !live); openHistory(); } }),
           el('span', { class: 'muted small', text: fmtTime(v.created_at) + ' · ' + (v.author || '') + (v.note ? ' · ' + v.note : '') + ' · ' + Math.ceil(v.size / 1024) + ' KB' }),
-          v.version !== j.head ? el('button', { class: 'small', text: 'Restore', onclick: function () {
+          v.version !== j.head || live ? el('button', { class: 'small', text: 'Restore', onclick: function () {
             if (!confirm('Make v' + v.version + ' the new latest version?')) return;
             api('POST', '/api/artifacts/' + A.id + '/restore', { version: v.version }).then(function (r) { goVersion(r.head, true); setTimeout(openHistory, 300); }).catch(function (e) { alert(e.message); });
           } }) : null
@@ -324,6 +342,10 @@
   if (A.kind === 'markdown') {
     $('lvl').options[1].textContent = INTERACT;
     $('lvlHint').textContent = 'Viewers only read the document; commenters can also read and add comments. A version other than “live” keeps showing that version, without comments.';
+  }
+  if (A.kind === 'live') { // nothing between reading and editing here
+    $('lvl').options[1].hidden = $('lvl').options[1].disabled = true;
+    $('lvlHint').textContent = 'Viewers read it as it changes; editors write in it too. A version other than “live” keeps showing that saved version.';
   }
   var ICON = {
     lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
@@ -362,12 +384,14 @@
     people.appendChild(row(el('span', { class: 'avatar me', text: initials(me.name || me.email || '?') }),
       el('div', {}, [me.name || me.email || 'You', el('span', { class: 'muted', text: ' (you)' })]), me.name ? me.email : '',
       [el('span', { class: 'muted small', text: 'Owner' })]));
+    // a live document has nothing between reading and editing: no Interactor, unless a grant already says it
+    var mid = function (l) { return A.kind !== 'live' || l === 'interact' ? [['interact', INTERACT]] : []; };
     gs.forEach(function (g) {
       if (g.audience.indexOf('email:') !== 0) return;
       var email = g.audience.slice(6);
       people.appendChild(row(el('span', { class: 'avatar', text: initials(email.split('@')[0]) }), el('div', { text: email }), '', [
         g.level === 'edit' ? null : sel(verOpts(g.pinned), g.pinned || 0, function (v) { share(email, g.level, +v); }),
-        sel([['view', 'Viewer'], ['interact', INTERACT], ['edit', 'Editor'], ['none', 'Remove access']], g.level,
+        sel([['view', 'Viewer']].concat(mid(g.level), [['edit', 'Editor'], ['none', 'Remove access']]), g.level,
           function (l) { share(email, l, l === 'edit' ? 0 : g.pinned || 0); })
       ]));
     });
@@ -379,11 +403,11 @@
     var setAud = function (a) {
       var drop = function (x) { return by[x] && x !== a ? share(x, 'none', 0) : null; };
       var lvl = cur ? cur.level : 'view';
-      if (a === 'public' && lvl === 'edit') lvl = 'interact';
+      if (a === 'public' && lvl === 'edit') lvl = A.kind === 'live' ? 'view' : 'interact';
       (a ? share(a, lvl, cur && lvl !== 'edit' ? cur.pinned || 0 : 0) : Promise.resolve())
         .then(function () { return drop('users'); }).then(function () { return drop('link'); }).then(function () { return drop('public'); }).catch(function () { });
     };
-    var lvls = [['view', 'Viewer'], ['interact', INTERACT]].concat(aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
+    var lvls = [['view', 'Viewer']].concat(mid(cur && cur.level), aud === 'users' || aud === 'link' ? [['edit', 'Editor']] : []);
     var auds = [['', 'Restricted'], ['users', org], ['link', org + ' with the link']];
     if (boot.public_sharing) auds.push(['public', 'Anyone with the link']);
     else if (aud === 'public') { // made before public sharing was turned off: it opens nothing now
@@ -453,7 +477,12 @@
       switch (m.ev) {
         case 'hello':
           var back = !!state.peer;
-          state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
+          // signed in as someone else meanwhile (another tab), or access changed since the page
+          // was made: start afresh before anything goes out, so nothing is sent as the wrong person
+          if ((m.uid || '') !== (boot.user ? boot.user.id : '') || m.level !== state.level || (m.pinned || 0) !== (state.pinned || 0)) {
+            ws.onclose = null; ws.close(); location.reload(); return;
+          }
+          state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.title = m.title || state.title; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
           if (back) loadNotes(); // back after a drop: changes may have been missed
           queue.splice(0).forEach(function (s) { ws.send(s); });
           if (m.head > state.head) onHead(m.head);
@@ -461,6 +490,7 @@
           pollSubs.clear(); clearTimeout(pollT); pollT = 0;
           if (helloInfoSent) toFrame({ t: 'ev', ev: 'conn', connected: true, peer: m.peer });
           else if (pendingHello) answerHello();
+          toLive({ t: 'conn', connected: true });
           break;
         case 'head':
           if (m.head > state.head) state.updated = Date.now() / 1000;
@@ -482,6 +512,9 @@
         case 'db.snap':
           deliverSnap(m.sub, m.doc, m.docs, false);
           break;
+        case 'live.ops': case 'live.cursors': case 'live.reject': case 'live.reset':
+          toLive({ t: 'ev', m: m });
+          break;
         case 'room.peers': case 'room.msg':
           toFrame({ t: 'ev', ev: m.ev, room: m.room, peers: m.peers, topic: m.topic, data: m.data, from: m.from });
           break;
@@ -493,9 +526,15 @@
       wsWait.forEach(function (w) { w.rej({ code: 'unavailable', message: 'connection lost' }); }); wsWait.clear();
       queue = [];
       if (was) toFrame({ t: 'ev', ev: 'conn', connected: false });
+      if (was) toLive({ t: 'conn', connected: false });
       activeSubs.forEach(function (x, k) { pollSubs.add(k); });
       if (pollSubs.size && !pollT) schedulePoll(POLL_MS);
       retryT = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 15000);
+      // refused before any hello: signed out (the session ended), access taken away, or deleted?
+      // the page says which (sign in, not found); offline, the fetch fails and the retries go on
+      if (!was) fetch('/a/' + A.id, { redirect: 'manual', credentials: 'same-origin' }).then(function (r) {
+        if (r.type === 'opaqueredirect' || r.status === 403 || r.status === 404) location.reload();
+      }, function () { });
     };
   }
   // a hidden tab's retry timer can be held back a minute or more, and the wait
@@ -510,7 +549,8 @@
   addEventListener('pagehide', function (e) { if (e.persisted && ws) ws.close(); });
   function onHead(n) {
     if (n > state.head) state.head = n;
-    if (state.follow && state.head > state.shown) {
+    if (liveNow()) state.shown = state.head; // the editor shows changes as they come: a new version is only a checkpoint
+    else if (state.follow && state.head > state.shown) {
       if ((auto || phone.matches) && !docBusy) load(state.head); else state.pendingHead = state.head;
     }
     render();
@@ -543,10 +583,15 @@
   function idb() {
     if (!boot.user || !window.indexedDB) return Promise.reject(new Error('no idb'));
     if (!idbP) idbP = new Promise(function (res, rej) {
-      var r = indexedDB.open('vitrine', 1);
-      r.onupgradeneeded = function () { r.result.createObjectStore('snaps', { keyPath: 'k' }); };
-      r.onsuccess = function () { res(r.result); };
+      var r = indexedDB.open('vitrine', 2);
+      r.onupgradeneeded = function () {
+        var names = r.result.objectStoreNames;
+        if (!names.contains('snaps')) r.result.createObjectStore('snaps', { keyPath: 'k' });
+        if (!names.contains('live')) r.result.createObjectStore('live', { keyPath: 'k' }); // live documents' copies (onLive)
+      };
+      r.onsuccess = function () { r.result.onversionchange = function () { r.result.close(); idbP = null; }; res(r.result); };
       r.onerror = function () { rej(r.error); };
+      r.onblocked = function () { idbP = null; rej(new Error('idb blocked')); }; // a tab of an older version holds it open
     });
     return idbP;
   }
@@ -634,6 +679,7 @@
     if (m && m.__vitrine_md === 1) { if (typeof m.y === 'number') mdPos = m; return; }
     if (m && m.__vitrine_open === 1 && typeof m.url === 'string') { openOut(m.url); return; }
     if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown') onDoc(m); return; }
+    if (m && m.__vitrine_l === 1) { if (A.kind === 'live') onLive(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
     if (m.t === 'hello') {
       if (state.nonce === m.nonce) { if (helloInfoSent) answerHello(); return; }
@@ -670,6 +716,67 @@
       var c = samplesInFlight.get(gen + ':' + m.id); if (c) c.abort();
     }
   });
+
+  // ---------------- live documents ----------------
+  // The editor (web/live.js) has no network or storage of its own: its
+  // messages to the server, and the copy it keeps for the next visit (the
+  // document and the edits the server has not confirmed), go through here.
+  // liveGen drops answers meant for a page the frame has since left.
+  var liveOn = false, liveGen = 0;
+  var LIVE_OPS = { 'live.join': 1, 'live.push': 1, 'live.cursor': 1, 'live.hash': 1 };
+  function liveNow() { return A.kind === 'live' && state.follow && !state.pinned; }
+  function toLive(m) { if (!liveOn) return; m.__vitrine_l = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
+  function liveKey(sess) { return boot.user.id + '|' + A.id + '|' + sess; }
+  function liveSaved() {
+    return idb().then(function (db) {
+      return new Promise(function (res) {
+        var q = db.transaction('live').objectStore('live').getAll(IDBKeyRange.bound(liveKey(''), liveKey('\uffff')));
+        q.onsuccess = function () { res(q.result || []); };
+        q.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function onLive(m) {
+    if (m.t === 'init') {
+      if (!liveNow()) return;
+      var gen = ++liveGen;
+      // another tab with an older vitrine open can hold the database's upgrade back: don't wait for it
+      Promise.race([liveSaved(), new Promise(function (res) { setTimeout(res, 2000, []); })]).then(function (saved) {
+        if (gen !== liveGen || !liveNow()) return;
+        liveOn = true;
+        toLive({ t: 'init', level: state.level, connected: state.connected, saved: saved,
+          user: boot.user ? { id: boot.user.id, name: boot.user.name } : null });
+      });
+      return;
+    }
+    if (m.t === 'save' && m.rec && typeof m.rec.sess === 'string' && boot.user) {
+      // even once the frame moved on (liveOn false): these are its last edits.
+      // One transaction: if the record can't be written, those it replaces stay.
+      // A replaced record goes only if it is the one adopted (same at): its tab may have saved more since.
+      var rec = Object.assign({}, m.rec, { k: liveKey(m.rec.sess), at: Date.now() }), g = liveGen;
+      var drop = (Array.isArray(m.drop) ? m.drop : []).filter(function (o) { return o && typeof o.sess === 'string'; });
+      var kept = function (ok) { if (g === liveGen) toLive({ t: 'kept', ok: ok }); };
+      idb().then(function (db) {
+        var tx = db.transaction('live', 'readwrite'), st = tx.objectStore('live');
+        tx.oncomplete = function () { kept(true); };
+        tx.onabort = function () { kept(false); };
+        st.put(rec);
+        drop.forEach(function (o) {
+          st.get(liveKey(o.sess)).onsuccess = function (e) { var r = e.target.result; if (r && r.at === o.at) st.delete(liveKey(o.sess)); };
+        });
+      }).catch(function () { kept(false); });
+      return;
+    }
+    if (!liveOn) return;
+    if (m.t === 'send' && m.msg) {
+      var g = liveGen, msg = { op: m.msg.op };
+      if (!LIVE_OPS[msg.op]) return toLive({ t: 're', id: m.id, error: { code: 'invalid_argument', message: 'unknown op' } });
+      if (!state.connected) return toLive({ t: 're', id: m.id, error: { code: 'unavailable', message: 'offline' } });
+      ['since', 'sessions', 'ops', 'a', 'h', 'rev', 'hash'].forEach(function (k) { if (m.msg[k] !== undefined) msg[k] = m.msg[k]; });
+      wsSend(msg).then(function (r) { if (g === liveGen) toLive({ t: 're', id: m.id, result: r }); },
+        function (e) { if (g === liveGen) toLive({ t: 're', id: m.id, error: e }); });
+    }
+  }
 
   // ---------------- comments (documents) ----------------
   // A document's frame draws its comments (web/md.js) but has no network:

@@ -11,6 +11,10 @@
 | `anchor.go` | how one version's markdown became the next (a delta, worked out once and kept), and carrying a thread's span through it; see `docs/comments.md` |
 | `doctext.go` | a document page's text as the page reads it, and the markdown each character came from |
 | `hub.go` | WebSocket hub: head changes, db snapshots, rooms/presence |
+| `live.go` | live documents on the server: the copy everyone edits, rev order, storage, WebSocket messages, cursors, checkpoints; see `docs/live.md` |
+| `live_model.go` | a live document's items and operations (mirrored by `web/live_model.js`) |
+| `live_md.go` | live documents to markdown and back |
+| `live_ops.go` | an agent's `update` steps as operations |
 | `ai.go` | `sample` proxy to an Anthropic Messages gateway (exe.dev LLM integration) |
 | `mcp.go` | MCP server (streamable HTTP, JSON responses) + the same tools at `/api/v1/tools/<name>` |
 | `oauth.go` | OAuth 2.1 authorization server for MCP clients (RFC 9728/8414/7591, PKCE, rotating refresh) |
@@ -23,6 +27,9 @@
 | `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
 | `web/runtime.js` | injected into every artifact: `window.claude.use()` talking to the shell over postMessage |
 | `web/static/shell.js` | viewer chrome, live reload, history, share, and the bridge to the WebSocket |
+| `web/live.js`, `web/live.css` | the live document editor (ProseMirror) and its sync with the server, through the shell |
+| `web/live_model.js` | `live_model.go` in JavaScript; `testdata/live_model_check.js` checks they agree |
+| `web/pm.js` | ProseMirror, bundled: `tools/pmbundle/build.sh` rebuilds it from pinned versions |
 
 
 ## Routes

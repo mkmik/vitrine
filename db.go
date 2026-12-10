@@ -285,6 +285,25 @@ CREATE TABLE deltas (
   PRIMARY KEY (artifact_id, version)
 );
 `,
+	// 7: live documents
+	`
+CREATE TABLE live_ops (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  rev INTEGER NOT NULL,
+  sess TEXT COLLATE "C" NOT NULL,
+  seq INTEGER NOT NULL,
+  op TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (artifact_id, rev)
+);
+CREATE TABLE live_snaps (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  rev INTEGER NOT NULL,
+  data BYTEA NOT NULL,
+  PRIMARY KEY (artifact_id, rev)
+);
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"

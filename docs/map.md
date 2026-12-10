@@ -26,6 +26,7 @@ flowchart LR
 |---|---|---|
 | Single-file HTML pages | ✅ | scripts and styles only from the CDN allowlist |
 | Markdown documents | ✅ | GFM, task lists, footnotes, mermaid; sanitized |
+| Live documents | ✅ | edited together in the browser and by agents (`update`), with cursors, offline edits kept on the device, checkpoints into versions; one replica, no comments yet (see `docs/live.md`) |
 | Versions, history, restore | ✅ | every change is a new version, stored gzipped |
 | Edit (find/replace) and rewrite | ✅ | `base_version` check refuses stale writes |
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
@@ -38,7 +39,7 @@ flowchart LR
 
 | Feature | State | Notes |
 |---|---|---|
-| MCP server (streamable HTTP) | ✅ | `guide`, `create`, `read`, `edit`, `rewrite`, `list`, `search`, `history`, `restore`, `share`, `declare`, `db_*`, `delete` |
+| MCP server (streamable HTTP) | ✅ | `guide`, `create`, `read`, `edit`, `update`, `rewrite`, `list`, `search`, `history`, `restore`, `share`, `declare`, `db_*`, `delete` |
 | Same tools over plain HTTP | ✅ | `/api/v1/tools/<name>` |
 | OAuth 2.1 for MCP clients | ✅ | dynamic registration, PKCE, rotating refresh tokens |
 | Personal API tokens | ✅ | `/settings` or `vitrinectl token` |

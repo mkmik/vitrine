@@ -157,6 +157,7 @@ func (serveCmd) Run(cfg *Config) error {
 	}
 	hs := &http.Server{Addr: cfg.Addr, Handler: srv.routes(), ReadHeaderTimeout: 15 * time.Second}
 	go srv.gcLoop()
+	go srv.liveLoop()
 	if cfg.MetricsAddr != "" {
 		go serveMetrics(cfg.MetricsAddr, st)
 	}
@@ -172,6 +173,7 @@ func (serveCmd) Run(cfg *Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	hs.Shutdown(ctx)
+	srv.liveTick(time.Now(), true) // live documents' last edits into versions
 	st.db.Close()
 	return nil
 }

@@ -39,8 +39,24 @@ func (s *Server) checkContent(kind, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return oerr("invalid_argument", "%s is empty", kind)
 	}
-	if len(text) > s.cfg.MaxVersionBytes {
-		return oerr("too_large", "%s is %d bytes; the limit is %d", kind, len(text), s.cfg.MaxVersionBytes)
+	limit := s.cfg.MaxVersionBytes
+	if kind == kindLive {
+		limit *= 4 // its own measure, mdSize, is held to the limit below: escapes come on top (at most 3.5 times: a line of one space)
+	}
+	if len(text) > limit {
+		return oerr("too_large", "%s is %d bytes; the limit is %d", kind, len(text), limit)
+	}
+	if kind == kindLive { // what a live document may hold (commit's caps)
+		m := liveFromMarkdown(text)
+		if n := m.mdSize(); n > s.cfg.MaxVersionBytes {
+			return oerr("too_large", "this is %d bytes of text; the limit is %d", n, s.cfg.MaxVersionBytes)
+		}
+		if n := m.visibleChars(); n > s.liveLimit() {
+			return oerr("too_large", "a live document holds at most %d characters; this is %d", s.liveLimit(), n)
+		}
+		if len(m.runs) > liveMaxRuns {
+			return oerr("too_large", "this is in too many pieces (formatting changes) for a live document")
+		}
 	}
 	return nil
 }
@@ -58,9 +74,9 @@ func mdTitle(md string) string {
 
 func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps json.RawMessage) (*Artifact, []string, error) {
 	if !validKind(kind) {
-		return nil, nil, oerr("invalid_argument", "kind must be html or markdown")
+		return nil, nil, oerr("invalid_argument", "kind must be html, markdown or live")
 	}
-	if kind == kindMarkdown && strings.TrimSpace(title) == "" {
+	if isDoc(kind) && strings.TrimSpace(title) == "" {
 		title = mdTitle(html)
 	}
 	if !s.mayCreate(p.User) {
@@ -73,8 +89,8 @@ func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps jso
 		return nil, nil, err
 	}
 	var warnings []string
-	if kind == kindMarkdown && len(caps) > 0 && string(caps) != "null" && string(caps) != "{}" {
-		return nil, nil, oerr("invalid_argument", "markdown artifacts have no runtime; capabilities apply to html artifacts only")
+	if isDoc(kind) && len(caps) > 0 && string(caps) != "null" && string(caps) != "{}" {
+		return nil, nil, oerr("invalid_argument", "documents have no runtime; capabilities apply to html artifacts only")
 	}
 	if len(caps) > 0 && string(caps) != "null" {
 		_, w, err := validateCaps(caps)
@@ -112,26 +128,49 @@ func conflictErr(a *Artifact, base int) error {
 
 // opRewrite replaces the whole content. kind is the field the caller used
 // (html or markdown); it must match the artifact's kind.
-func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string, title, desc *string) (*Artifact, error) {
+// A live document's base is its rev, and the rev that says html comes back.
+func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string, title, desc *string) (*Artifact, int, error) {
 	a, _, err := s.loadForAgent(p, ref, lvEdit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if a.Kind == kindLive && kind == kindMarkdown {
+		if err := s.checkContent(kindLive, html); err != nil {
+			return nil, 0, err
+		}
+		rev, err := s.liveReplace(a.ID, html, p.Label, "rewritten", &base, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		if title != nil || desc != nil {
+			na, err := s.st.setMeta(a.ID, title, desc)
+			if err != nil {
+				return nil, rev, fmt.Errorf("the content was rewritten (rev %d), but not the title or description: %w", rev, err)
+			}
+			s.hub.artifactChanged(na)
+		}
+		na, err := s.st.artifact(a.ID)
+		return na, rev, err
 	}
 	if kind != a.Kind {
-		return nil, oerr("invalid_argument", "%s is a %s artifact: pass its new content as %s, not %s", a.ID, a.Kind, a.Kind, kind)
+		want := a.Kind
+		if want == kindLive {
+			want = kindMarkdown
+		}
+		return nil, 0, oerr("invalid_argument", "%s is a %s artifact: pass its new content as %s, not %s", a.ID, a.Kind, want, kind)
 	}
 	if err := s.checkContent(kind, html); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	na, err := s.st.writeVersion(a.ID, base, html, title, desc, p.Label, "")
 	if err == errConflict {
-		return nil, conflictErr(na, base)
+		return nil, 0, conflictErr(na, base)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.hub.artifactChanged(na)
-	return na, nil
+	return na, 0, nil
 }
 
 type Edit struct {
@@ -164,6 +203,9 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if err != nil {
 		return nil, err
 	}
+	if a.Kind == kindLive {
+		return nil, oerr("invalid_argument", "%s is a live document: change it with update (find-and-replace is {\"op\":\"replace\",\"find\":...,\"with\":...}), which needs no base_version", a.ID)
+	}
 	if base != a.Head {
 		return nil, conflictErr(a, base)
 	}
@@ -193,6 +235,19 @@ func (s *Server) opRestore(id string, version, base int, author string) (*Artifa
 	html, err := s.st.versionHTML(id, version)
 	if err != nil {
 		return nil, oerr("not_found", "no version %d", version)
+	}
+	a, err := s.st.artifact(id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Kind == kindLive {
+		if base != a.Head {
+			return nil, conflictErr(a, base)
+		}
+		if _, err := s.liveReplace(id, html, author, fmt.Sprintf("restored from v%d", version), nil, &base); err != nil {
+			return nil, err
+		}
+		return s.st.artifact(id)
 	}
 	na, err := s.st.writeVersion(id, base, html, nil, nil, author, fmt.Sprintf("restored from v%d", version))
 	if err == errConflict {
@@ -240,7 +295,16 @@ func (s *Server) opShare(a *Artifact, who, level string, version int) ([]Grant, 
 	if version < 0 || version > a.Head {
 		return nil, oerr("invalid_argument", "version %d does not exist (head is %d)", version, a.Head)
 	}
-	if err := s.st.setGrant(a.ID, Grant{Audience: aud, Level: level, Pinned: version}); err != nil {
+	grant := func() error { return s.st.setGrant(a.ID, Grant{Audience: aud, Level: level, Pinned: version}) }
+	var err error
+	if a.Kind == kindLive {
+		// new readers may read the newest version (a revoked pin can leave a
+		// broader grant): it must not hold what was deleted since
+		err = s.liveSettle(a.ID, grant)
+	} else {
+		err = grant()
+	}
+	if err != nil {
 		return nil, err
 	}
 	s.hub.accessChanged(a.ID)
@@ -256,8 +320,8 @@ func (s *Server) opDeclare(p *Principal, ref string, caps json.RawMessage) (*Art
 	if err != nil {
 		return nil, nil, err
 	}
-	if a.Kind == kindMarkdown {
-		return nil, nil, oerr("invalid_argument", "%s is a markdown artifact; it has no runtime to declare capabilities for", a.ID)
+	if isDoc(a.Kind) {
+		return nil, nil, oerr("invalid_argument", "%s is a %s artifact; it has no runtime to declare capabilities for", a.ID, a.Kind)
 	}
 	if len(caps) == 0 || string(caps) == "null" {
 		caps = json.RawMessage(`{}`)

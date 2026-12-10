@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -34,6 +35,8 @@ type Server struct {
 	mcpSessions map[string]*mcpSession
 	limiters    map[string]*bucket
 	sampleBusy  map[string]int
+
+	live liveDocs
 }
 
 func newServer(cfg *Config, st *Store) (*Server, error) {
@@ -47,6 +50,7 @@ func newServer(cfg *Config, st *Store) (*Server, error) {
 	s := &Server{cfg: cfg, st: st, base: b, mcpSessions: map[string]*mcpSession{}, limiters: map[string]*bucket{}, sampleBusy: map[string]int{}}
 	st.requireSignIn, st.noPublic = cfg.RequireSignIn, cfg.NoPublicSharing
 	s.hub = newHub(s)
+	s.live.docs, s.live.loading = map[string]*liveDoc{}, map[string]chan struct{}{}
 	if s.trustNets, s.trustAny, err = parsePrefixes(cfg.TrustedProxies); err != nil {
 		return nil, err
 	}
@@ -365,15 +369,29 @@ func (s *Server) logMW(h http.Handler) http.Handler {
 const sessionCookie = "vit_s"
 
 func (s *Server) sessionOf(r *http.Request) *Session {
+	ss, _ := s.sessionErr(r)
+	return ss
+}
+
+// sessionErr is sessionOf with the database's error, when it could not tell
+// (errNotFound, a signed-out visitor, is no error).
+func (s *Server) sessionErr(r *http.Request) (*Session, error) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return nil
+		return nil, nil
 	}
 	ss, err := s.st.session(c.Value)
-	if err != nil {
-		return nil
+	if errors.Is(err, errNotFound) {
+		return nil, nil
 	}
-	return ss
+	return ss, err
+}
+
+// unavailable answers a request the database could not: 503, so a page or
+// socket tries again rather than taking it for "not found" or "signed out".
+func unavailable(w http.ResponseWriter, err error) {
+	log.Printf("unavailable: %v", err)
+	http.Error(w, "temporarily unavailable, try again", http.StatusServiceUnavailable)
 }
 
 func (s *Server) userOf(r *http.Request) *User {
@@ -451,6 +469,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		s.st.deleteSession(c.Value)
+		s.hub.endSession(c.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.base.Scheme == "https"})
 	w.Header().Set("Clear-Site-Data", `"cache"`) // artifact frames are kept in the browser cache, revalidated
@@ -509,7 +528,10 @@ type bucket struct {
 }
 
 // allow is a token bucket: rate per second, burst capacity.
-func (s *Server) allow(key string, rate, burst float64) bool {
+func (s *Server) allow(key string, rate, burst float64) bool { return s.allowN(key, rate, burst, 1) }
+
+// allowN takes n tokens at once, or none.
+func (s *Server) allowN(key string, rate, burst, n float64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.limiters[key]
@@ -519,10 +541,10 @@ func (s *Server) allow(key string, rate, burst float64) bool {
 	}
 	b.tokens = min(burst, b.tokens+time.Since(b.last).Seconds()*rate)
 	b.last = time.Now()
-	if b.tokens < 1 {
+	if b.tokens < n {
 		return false
 	}
-	b.tokens--
+	b.tokens -= n
 	return true
 }
 
