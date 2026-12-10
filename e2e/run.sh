@@ -12,7 +12,7 @@ set -e
 cd "$(dirname "$0")/.."
 BACKEND=${1:-sqlite}
 [ $# -gt 0 ] && shift
-SUITES=${*:-"live_test live_test live_test"} # DEBUG
+SUITES=${*:-"mcp_test oauth_test browser_test shell_test offline_test md_test live_test comments_test folders_test harden_test auth_test"}
 PY=${PYTHON:-python3}
 mkdir -p /tmp/vt /tmp/rtcx
 go build -o /tmp/vitrine-new . && go build -o /tmp/pgtest ./cmd/pgtest

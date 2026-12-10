@@ -371,7 +371,6 @@
 
   function dispatch(tr) {
     var st = view.state.apply(tr);
-    if (tr.docChanged) { window.__trs = (window.__trs || []).concat([(tr.getMeta('live') ? 'R ' : 'L ') + JSON.stringify(tr.steps.map(function (x) { return x.toJSON(); })).slice(0, 400)]).slice(-6); }
     view.updateState(st);
     if (tr.docChanged && !tr.getMeta('live')) {
       var ops = diffOps(sync.toks, docTokens(st.doc), changedRange(tr)), was = LM.counts(sync.local);
@@ -385,12 +384,7 @@
       ops.forEach(function (op) { queue(op, g); });
       var bs = LM.blocks(sync.local);
       sync.toks = modelTokens(bs);
-      if (!sameTokens(sync.toks, docTokens(view.state.doc))) { sync.heals++;
-        var dt = docTokens(view.state.doc), hi = 0, cut = function (o) { var x = JSON.stringify(o); return x.length > 1200 ? x.slice(0, 1200) + '…' : x; };
-        while (hi < dt.length && hi < sync.toks.length && dt[hi].key === sync.toks[hi].key) hi++;
-        var tk = function (t) { return t.slice(Math.max(0, hi - 4), hi + 4).map(function (x) { return [x.key.slice(0, 80), x.pos, x.id || '']; }); };
-        (window.__healLog = window.__healLog || []).push({ at: hi, model: cut(tk(sync.toks)), pm: cut(tk(dt)), steps: cut(tr.steps.map(function (x) { return x.toJSON(); })), ops: cut(ops), recent: (window.__trs || []).slice() });
-        render(true); } // the model shows it differently (a list depth, say)
+      if (!sameTokens(sync.toks, docTokens(view.state.doc))) { sync.heals++; render(true); } // the model shows it differently (a list depth, say)
     }
     if (tr.docChanged || tr.selectionSet) cursorSoon();
     paintBar();
@@ -746,6 +740,19 @@
       PM.keymap(PM.baseKeymap),
       PM.history(), PM.dropCursor(), PM.gapCursor(),
       new PM.Plugin({ props: { decorations: function (state) { return listDecos(state.doc); } } }),
+      // an item nests at most one level under the one before it, as the model shows it (effAttrs):
+      // after a local edit took that one away (Delete joined it into a paragraph), it moves out here too
+      new PM.Plugin({ appendTransaction: function (trs, old, state) {
+        if (!trs.some(function (t) { return t.docChanged && !t.getMeta('live'); })) return null;
+        var tr = state.tr, prev = -1;
+        state.doc.forEach(function (node, pos) {
+          if (!node.attrs.list || node.isLeaf) { prev = -1; return; }
+          var d = Math.min(node.attrs.depth, prev + 1);
+          if (d !== node.attrs.depth) tr.setNodeMarkup(pos, null, Object.assign({}, node.attrs, { depth: d }));
+          prev = d;
+        });
+        return tr.docChanged ? tr : null;
+      } }),
       new PM.Plugin({
         key: cursorKey,
         state: { init: function () { return []; }, apply: function (tr, v) { var x = tr.getMeta(cursorKey); return x === undefined ? v : x; } },
