@@ -232,7 +232,105 @@
     // what stays in between: kept, so an edit in two places (a heading's
     // line breaks) leaves someone else's change to the text between alone
     var o = t0.slice(p, n0 - s), nw = t1.slice(p, n1 - s), dead = [], i = 0, j = 0, after = t0[p - 1].id;
-    (match(o, nw, loose) || ends(o, nw, loose)).concat([[o.length, nw.length]]).forEach(function (q) {
+    var work = 4e6, ps = anchored(o, nw, p, p); // work: the threads' searches, about their text in all (live_diff.go's diffWork)
+    // a thread's words that the new text holds once, as they are: kept there,
+    // and what is on either side of them compared on its own, as the server does;
+    // one that goes on past either end keeps its words here if the new text has them at that end
+    function anchored(o, nw, po, pn) {
+      var at = {}, best = null, ns = null, os = null;
+      o.forEach(function (t, k) { at[t.id] = k; });
+      noteThreads.forEach(function (x) {
+        var a = at[x.a], b = at[x.b], pre = a === undefined, post = b === undefined;
+        if (pre && post) return;
+        if (pre) a = 0;
+        if (post) b = o.length - 1;
+        var l = b - a + 1;
+        if (l < 1 || best && l <= best.l) return;
+        if (ns === null) { ns = itemStr(nw); os = itemStr(o); }
+        if ((work -= ns.length + os.length + l) < 0) return;
+        // words the old text has twice may be either one the new text has (live_diff.go's onceBoth)
+        // whole words as they are in the document: the selection may begin inside one (review round 18)
+        var q = itemStr(o.slice(a, b + 1)), whole = edge(t0, po + a) && edge(t0, po + b + 1);
+        var ko = pre || post ? 0 : onceAt(os, q, whole, [outer(t0, po - 1), outer(t0, po + o.length)]);
+        if (ko < 0 || !pre && !post && Array.from(os.slice(0, ko)).length !== a) return;
+        var k = pre ? (ns.startsWith(q) ? 0 : -1) : post ? (ns.endsWith(q) ? ns.length - q.length : -1) : onceAt(ns, q, whole, [outer(t1, pn - 1), outer(t1, pn + nw.length)]);
+        if (k >= 0) best = { i: a, j: Array.from(ns.slice(0, k)).length, l: l };
+      });
+      if (!best) return align(o, nw, po, pn);
+      var bi = best.i + best.l, bj = best.j + best.l, out = anchored(o.slice(0, best.i), nw.slice(0, best.j), po, pn);
+      for (var k = 0; k < best.l; k++) out.push([best.i + k, best.j + k]);
+      anchored(o.slice(bi), nw.slice(bj), po + bi, pn + bj).forEach(function (q) { out.push([q[0] + bi, q[1] + bj]); });
+      return out;
+    }
+    // where q is in s once, or -1: once as whole words if it was whole words, else once at all;
+    // out: the characters around s (live_diff.go's onceAt)
+    function onceAt(s, q, whole, out) {
+      var at = -1, n = 0, wat = -1, wn = 0;
+      for (var k = s.indexOf(q); k >= 0; k = s.indexOf(q, k + 1)) {
+        if ((work -= q.length) < 0 || !whole && n) return -1;
+        n++; at = k;
+        if (whole && sEdge(s, k, out) && sEdge(s, k + q.length, out)) { wn++; wat = k; }
+      }
+      return wn === 1 ? wat : n === 1 ? at : -1;
+    }
+    function sEdge(s, k, out) { // whole characters either side, not halves of a pair (review round 16)
+      var w = /^[\p{L}\p{N}]$/u;
+      return !w.test(k ? Array.from(s.slice(Math.max(0, k - 2), k)).pop() : out[0]) || !w.test(k < s.length ? Array.from(s.slice(k, k + 2))[0] : out[1]);
+    }
+    function outer(ts, i) { var t = ts[i]; return t && t.k !== 'b' ? t.ch : ''; }
+    function align(o, nw, po, pn) {
+      // whole words in both, as the server keeps them (live_diff.go): o and nw are within t0 and t1 at po and pn
+      function words(x, y, x2, y2) {
+        for (var k = x; k <= y && !isWord(o[k]); k++);
+        return k <= y && edge(t0, po + x) && edge(t0, po + y + 1) && edge(t1, pn + x2) && edge(t1, pn + y2 + 1);
+      }
+      var ps = notChance(o, words, match(o, nw, loose) || ends(o, nw, loose)), e = 0;
+      // or the end first, if that keeps more, or the old text in fewer pieces
+      // ("Get Go" pasted over "Go"), as the server does
+      while (e < o.length && e < nw.length && loose(o[o.length - 1 - e], nw[nw.length - 1 - e])) e++;
+      if (e) {
+        var head = match(o.slice(0, o.length - e), nw.slice(0, nw.length - e), loose) || [];
+        for (var k = e; k > 0; k--) head.push([o.length - k, nw.length - k]);
+        head = notChance(o, words, head);
+        if (head.length > ps.length || head.length === ps.length && splits(o, head) < splits(o, ps)) ps = head;
+      }
+      // or all of the shorter, where the longer holds it once ("Get ready and Go now" pasted
+      // over "Go", or the other way), if the pairs keep less or keep it in pieces ("every
+      // week, every day and some day"), as the server does
+      var swap = nw.length < o.length, short = swap ? nw : o, long = swap ? o : nw;
+      var ss = (ps.length < short.length || splits(o, ps) > 0) && itemStr(short), ls = ss && itemStr(long), at = ss ? ls.indexOf(ss) : -1;
+      if (at >= 0 && at === ls.lastIndexOf(ss)) {
+        at = Array.from(ls.slice(0, at)).length;
+        var all = notChance(o, words, short.map(function (t, k) { return swap ? [at + k, k] : [k, at + k]; }));
+        if (all.length === short.length) ps = all;
+      }
+      // or, where the ends meet in the shorter, the whole words around where they do, if the
+      // longer holds them once between the ends ("from New York are" pasted over "from New
+      // Jersey, New York and Old York are", or the other way), as the server does
+      var L = short.length, a = 0, z = 0;
+      while (a < L && loose(o[a], nw[a])) a++;
+      while (z < L - a && loose(o[o.length - 1 - z], nw[nw.length - 1 - z])) z++;
+      if (a && z && a + z === L && !(ps.length === L && !splits(o, ps))) {
+        var b = a;
+        while (a > 0 && short[a - 1].k !== 'b' && !isWord(short[a - 1])) a--;
+        while (a > 0 && isWord(short[a - 1])) a--;
+        while (b < L && short[b].k !== 'b' && !isWord(short[b])) b++;
+        while (b < L && isWord(short[b])) b++;
+        var sw = itemStr(short.slice(a, b)), lw = itemStr(long.slice(a, long.length - (L - b))), x = lw.indexOf(sw);
+        if (x >= 0 && x === lw.lastIndexOf(sw)) {
+          x = a + Array.from(lw.slice(0, x)).length;
+          var join = [];
+          for (var q = 0; q < L; q++) {
+            var y = q < a ? q : q >= b ? long.length - (L - q) : x + q - a;
+            join.push(swap ? [y, q] : [q, y]);
+          }
+          join = notChance(o, words, join); // those words stay, and the ends around them that aren't chance (a "." alone)
+          if (join.some(function (q) { return q[swap ? 1 : 0] === a; })) ps = join;
+        }
+      }
+      return ps;
+    }
+    ps.concat([[o.length, nw.length]]).forEach(function (q) {
       if (j < q[1]) insOps(after, nw.slice(j, q[1])).forEach(function (op) { ops.push(op); }); // inserts first: if the server refuses one (a cap), the rest of the edit goes with it (pushOp.g)
       for (; i < q[0]; i++) dead.push(o[i]);
       if (q[0] < o.length) { pair(o[q[0]], nw[q[1]]); after = o[q[0]].id; }
@@ -248,6 +346,34 @@
     });
     if (dead.length) chunks(LM.spansOf(dead.map(function (t) { return t.id; }))).forEach(function (sp) { ops.push({ op: 'del', spans: sp }); });
     return ops;
+  }
+  // itemStr is tokens' text, with a marker as a NUL, which text never holds
+  function itemStr(ts) { return ts.map(function (t) { return t.k === 'b' ? '\u0000' : t.ch; }).join(''); }
+  // splits counts where characters kept one after the other are apart, in the old text or the new
+  function splits(o, ps) {
+    var n = 0;
+    for (var k = 1; k < ps.length; k++) if ((ps[k][0] !== ps[k - 1][0] + 1 || ps[k][1] !== ps[k - 1][1] + 1) && o[ps[k][0]].k !== 'b' && o[ps[k - 1][0]].k !== 'b') n++;
+    return n;
+  }
+  function isWord(t) { return !!t && t.k !== 'b' && /[\p{L}\p{N}]/u.test(t.ch); }
+  function edge(ts, i) { return !isWord(ts[i - 1]) || !isWord(ts[i]); } // no word goes on across ts[i-1] and ts[i]
+  // notChance keeps of the pairs ps (of old items o) more than chance, as
+  // the server does (live_diff.go): markers, and characters alike in a row
+  // that are at least 4 long, or all of o's text between its ends and
+  // markers, or whole words in both (words(x, y, x2, y2)): "Go" between line
+  // breaks made spaces. Words typed over others are new, even if their first
+  // letter was there, and "Stop." pasted over "Ship." keeps no "S" or "p."
+  function notChance(o, words, ps) {
+    var out = [];
+    for (var i = 0; i < ps.length;) {
+      if (o[ps[i][0]].k === 'b') { out.push(ps[i++]); continue; }
+      var j = i + 1;
+      while (j < ps.length && ps[j][0] === ps[j - 1][0] + 1 && ps[j][1] === ps[j - 1][1] + 1 && o[ps[j][0]].k !== 'b') j++;
+      var x = ps[i][0], y = ps[j - 1][0];
+      if (j - i >= 4 || (x === 0 || o[x - 1].k === 'b') && (y === o.length - 1 || o[y + 1].k === 'b') || words(x, y, ps[i][1], ps[j - 1][1])) for (; i < j; i++) out.push(ps[i]);
+      i = j;
+    }
+    return out;
   }
   // match pairs the items of a and b that stay, in order (Myers' diff with
   // eq): null if they differ in more than 200 places or are long
@@ -359,7 +485,7 @@
       handleDOMEvents: {
         compositionend: function () { if (stale) setTimeout(refresh, 0); return false; },
         click: function (v, e) {
-          var a = e.target.closest && e.target.closest('a[href]');
+          var a = !e.defaultPrevented && e.target.closest && e.target.closest('a[href]');
           if (a && (e.metaKey || e.ctrlKey || !v.editable)) { e.preventDefault(); parent.postMessage({ __vitrine_open: 1, url: a.getAttribute('href') }, '*'); return true; }
           return false;
         }
@@ -367,6 +493,7 @@
     });
     sync.toks = modelTokens(LM.blocks(sync.local));
     paintBar();
+    startNotes();
   }
 
   function dispatch(tr) {
@@ -387,6 +514,9 @@
       if (!sameTokens(sync.toks, docTokens(view.state.doc))) { sync.heals++; render(true); } // the model shows it differently (a list depth, say)
     }
     if (tr.docChanged || tr.selectionSet) cursorSoon();
+    // every change to the editor, others' cursors too, may redraw the text the highlights are on,
+    // or none (a word replaced by the same word): where the threads are is worked out again
+    if (notes) notes.repaint();
     paintBar();
   }
 
@@ -552,6 +682,73 @@
       lastSent = a + ' ' + h;
       send({ op: 'live.cursor', a: a, h: h }).catch(function () { lastSent = ''; });
     }, 120);
+  }
+
+  // ---------------- comments (web/comments.js draws them) ----------------
+  // A thread is on its words' first and last character (a, b). Characters
+  // keep their ids for good, so it follows its words wherever edits move
+  // them. Its words are what lies between the two now: text typed in between
+  // is in them, deleted text is not, and with none left they are gone.
+  var notes = null, noteThreads = []; // the threads, as notesWhere last had them
+  function startNotes() {
+    if (notes || !window.VComments) return;
+    notes = VComments({ doc: docEl, pick: notesPick, where: notesWhere, saved: notesSaved });
+  }
+  // the first token at or after pos
+  function tokAt(pos) {
+    var t = sync.toks, lo = 0, hi = t.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (t[mid].pos < pos) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  // the selection's characters, without blank ones at either end
+  function notesPick() {
+    var s = getSelection(), r = s.rangeCount && s.getRangeAt(0), from, to;
+    if (!view || stale || !r || r.collapsed || !view.dom.contains(r.commonAncestorContainer)) return null;
+    try { from = view.posAtDOM(r.startContainer, r.startOffset, 1); to = view.posAtDOM(r.endContainer, r.endOffset, -1); } catch (e) { return null; }
+    var t = sync.toks, i = tokAt(from), j = tokAt(to) - 1;
+    function blank(k) { return t[k].k !== 'c' || /^\s$/.test(t[k].ch); }
+    while (i <= j && blank(i)) i++;
+    while (j >= i && blank(j)) j--;
+    if (i > j) return null;
+    var a = t[i].id, b = t[j].id;
+    return { a: a, b: b, quote: LM.span(sync.local, a, b).text, add: { a: a, b: b } };
+  }
+  function domRange(from, to) {
+    try {
+      var x = view.domAtPos(from, 1), y = view.domAtPos(to, -1), r = document.createRange();
+      r.setStart(x.node, x.offset); r.setEnd(y.node, y.offset);
+      return r;
+    } catch (e) { return null; }
+  }
+  // ponytail: each thread reads the model from the start, on every change; an index of ids if many threads on a long document lag
+  function notesWhere(xs) {
+    if (!view || stale) return null; // the editor is behind: the threads stay where they were drawn
+    if (!xs.length) { noteThreads = []; return []; } // nothing to place: no index built (review round 3)
+    var ix = tokenIndex(), ends = [];
+    var out = xs.map(function (x) {
+      var sp = LM.span(sync.local, x.a, x.b);
+      if (!sp) return {}; // not in this copy (yet): its words may still be on their way
+      if (sp.first !== null && !x.resolved) ends.push({ a: sp.first, b: sp.last }); // open ones, as the server (review round 20)
+      if (sp.first === null) { // gone: beside where they were (the character before, or the block)
+        var v = LM.visibleAt(sync.local, x.a), t = v && ix[v], at = null, el;
+        if (t && t.k === 'c') at = domRange(t.pos, t.end);
+        else if (t && (el = view.nodeDOM(t.pos))) { at = document.createRange(); at.selectNode(el); }
+        return { gone: true, at: at };
+      }
+      var f = ix[sp.first], l = ix[sp.last];
+      return { range: f && l ? domRange(f.pos, l.end) : null, changed: sp.text !== x.quote };
+    });
+    noteThreads = ends; // their words' first and last characters there: edits that hold them keep those first (diffOps)
+    return out;
+  }
+  // a new thread names its words by their ids: the server must have them, so this page's edits go first
+  function notesSaved(cb) {
+    var t0 = Date.now();
+    (function wait() {
+      if (!sync.pending.length) return cb();
+      if (Date.now() - t0 > 5000) return cb(sync.connected ? 'Your last edits are still being saved: try again in a moment.' : 'You are offline: comment once your edits are saved.');
+      setTimeout(wait, 100);
+    })();
   }
 
   // ---------------- lists: bullets, numbers and check boxes ----------------

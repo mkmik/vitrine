@@ -922,10 +922,11 @@ func TestLiveModelMatchesJS(t *testing.T) {
 		t.Skip("no node")
 	}
 	type step struct {
-		Op      json.RawMessage `json:"op"`
-		Changed bool            `json:"changed"`
-		Hash    string          `json:"hash"`
-		Shape   *string         `json:"shape,omitempty"`
+		Op      json.RawMessage  `json:"op"`
+		Changed bool             `json:"changed"`
+		Hash    string           `json:"hash"`
+		Shape   *string          `json:"shape,omitempty"`
+		Spans   []map[string]any `json:"spans,omitempty"`
 	}
 	type tcase struct {
 		Start [][]any `json:"start"`
@@ -985,6 +986,17 @@ func TestLiveModelMatchesJS(t *testing.T) {
 			if i%3 == 0 {
 				sh := shapeIDs(c.local)
 				s.Shape = &sh
+				var ids []lid // deleted items and markers too
+				for _, run := range c.local.runs {
+					for k := range run.n() {
+						ids = append(ids, lid{run.s, run.c + k})
+					}
+				}
+				for range 4 {
+					a, b := ids[r.IntN(len(ids))], ids[r.IntN(len(ids))]
+					txt, ok := c.local.span(a, b)
+					s.Spans = append(s.Spans, map[string]any{"a": a.String(), "b": b.String(), "text": txt, "ok": ok})
+				}
 			}
 			tc.Steps = append(tc.Steps, s)
 		}
@@ -1127,6 +1139,20 @@ func ptr[T any](v T) *T { return &v }
 
 // One delete or format naming many spans (in any order, overlapping) does
 // what naming them one at a time does.
+// A thread's words across blocks part where each block does: an empty
+// paragraph put between them is a change (review round 13).
+func TestLiveSpanBreaks(t *testing.T) {
+	m := liveFromMarkdown("A\n\nB\n")
+	ids, _ := chars(m)
+	if w, _ := m.span(ids[0], ids[1]); w != "A\nB" {
+		t.Fatalf("%q", w)
+	}
+	m.apply(lop(t, `{"op":"ins","id":"zzzzzz.0","after":"`+ids[0].String()+`","items":[{"b":{"type":"p"}}]}`))
+	if w, _ := m.span(ids[0], ids[1]); w != "A\n\nB" {
+		t.Fatalf("an empty paragraph between: %q", w)
+	}
+}
+
 func TestLiveSpansOnePass(t *testing.T) {
 	for seed := range uint64(200) {
 		r := rand.New(rand.NewPCG(seed, 9))
@@ -2138,6 +2164,470 @@ func TestLiveRound14(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("%s while the database is down: %d", path, w.Code)
 			}
+		}
+	})
+}
+
+// An agent's replace keeps the characters the old and new words share at
+// either end, so a thread on them stays on them (review round 1).
+// An agent's replace keeps what the old and new words share at either end
+// only if it is more than chance (4 characters, or all the old words), and
+// the new words, kept ones too, take the marks of the first (review round 3).
+func TestLiveUpdateReplaceChance(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		p := &Principal{User: u, Label: "agent:Claude"}
+		a, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nBring the walrus. Visit [Paris](https://example.com/paris) soon. I love New York. Go home now. Walk to Rome. Eat Ice cream. See Old Paris, New Paris and New City. Fly to [Rio](https://example.com/rio) today. Trains from New Oslo, New Bergen and Old Bergen run. Buses from New Lima run. Ships sail every day.\n", nil)
+		must(t, err)
+		d, _ := s.liveLock(a.ID)
+		ids, rs := chars(d.m)
+		at := func(w string) (lid, lid) {
+			i := len([]rune(string(rs)[:strings.Index(string(rs), w)]))
+			return ids[i], ids[i+len([]rune(w))-1]
+		}
+		ta, tb := at("Bring the walrus.")
+		na, nb := at("New York")
+		ga, gb := at("Go")
+		ra, rb := at("Rome")
+		ia, ib := at("Ice cream")
+		pa, pb := at("New Paris")
+		ba, bb := at("New Bergen")
+		la, lb := at("New Lima")
+		ea, eb := at("every day")
+		d.mu.Unlock()
+		with := func(w string) *string { return &w }
+		for _, c := range [][2]string{{"Bring the walrus.", "Take a cab."}, {"Visit Paris", "Avoid Paris"}, {"New York", "New Jersey and New York"}, {"Go home", "Go away"}, {"Rome", "old Rome today"}, {"Ice cream", "Ice tea, Ice cream and cream"}, {"Old Paris, New Paris and New City", "New Paris"},
+			{"Fly to Rio today", "Rio"}, {"Trains from New Oslo, New Bergen and Old Bergen run", "Trains from New Bergen run"},
+			{"Buses from New Lima run", "Buses from New Quito, New Lima and Old Lima run"},
+			{"Ships sail every day.", "Ships sail every week, every day and some day."}} {
+			if _, err := s.liveUpdate(p, a.ID, []UpdateOp{{Op: "replace", Find: c[0], With: with(c[1])}}); err != nil {
+				t.Fatalf("%q: %v", c[0], err)
+			}
+		}
+		d, _ = s.liveLock(a.ID)
+		w, _ := d.m.span(ta, tb)
+		ny, _ := d.m.span(na, nb)
+		gw, _ := d.m.span(ga, gb)
+		rw, _ := d.m.span(ra, rb)
+		iw, _ := d.m.span(ia, ib)
+		pw, _ := d.m.span(pa, pb)
+		bw, _ := d.m.span(ba, bb)
+		lw, _ := d.m.span(la, lb)
+		ew, _ := d.m.span(ea, eb)
+		d.mu.Unlock()
+		if rw != "Rome" { // all of the old words once in the new: kept whole (review round 7)
+			t.Errorf("a thread on Rome is on %q", rw)
+		}
+		if iw != "Ice cream" { // and in pieces too: the place that has them whole (review round 8)
+			t.Errorf("a thread on Ice cream is on %q", iw)
+		}
+		if bw != "New Bergen" || lw != "New Lima" || ew != "every day" { // the ends meet inside words once between them (review round 10)
+			t.Errorf("threads on New Bergen, New Lima and every day are on %q, %q and %q", bw, lw, ew)
+		}
+		if pw != "New Paris" { // all of the new words once in the old (review round 9)
+			t.Errorf("a thread on New Paris is on %q", pw)
+		}
+		if gw != "Go" { // a short shared start that is a whole word (review round 6)
+			t.Errorf("a thread on Go is on %q", gw)
+		}
+		if w != "" {
+			t.Errorf("a thread on the replaced sentence is on %q", w)
+		}
+		if ny != "New York" { // words added before all of them: they stay whole (review round 4)
+			t.Errorf("a thread on New York is on %q", ny)
+		}
+		if md, _ := s.liveMarkdown(a.ID); md != "# Doc\n\nTake a cab. Avoid Paris soon. I love New Jersey and New York. Go away now. Walk to old Rome today. Eat Ice tea, Ice cream and cream. See New Paris. Rio. Trains from New Bergen run. Buses from New Quito, New Lima and Old Lima run. Ships sail every week, every day and some day.\n" {
+			t.Errorf("%q", md)
+		}
+	})
+}
+
+// An agent's replace keeps a thread on words the new words hold once, as
+// they were, whatever else they share (review round 11).
+func TestLiveUpdateReplaceThreads(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		p := &Principal{User: u, Label: "agent:Claude"}
+		a, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nFlights from New York are delayed. Parisian artists met in Paris.\n", nil)
+		must(t, err)
+		d, _ := s.liveLock(a.ID)
+		ids, rs := chars(d.m)
+		at := func(w string) (lid, lid) {
+			i := len([]rune(string(rs)[:strings.LastIndex(string(rs), w)]))
+			return ids[i], ids[i+len([]rune(w))-1]
+		}
+		na, nb := at("New York")
+		pa, pb := at("Paris")
+		d.mu.Unlock()
+		for _, e := range [][2]lid{{na, nb}, {pa, pb}} {
+			must(t, st.addComment(a.ID, &Comment{AuthorID: u.ID, Body: "?", A: e[0].String(), B: e[1].String()}))
+		}
+		with := func(w string) *string { return &w }
+		for _, c := range [][2]string{{"Flights from New York are delayed.", "Flights from New Jersey, New York and Old York are canceled."}, {"Parisian artists met in Paris", "Paris"}} {
+			if _, err := s.liveUpdate(p, a.ID, []UpdateOp{{Op: "replace", Find: c[0], With: with(c[1])}}); err != nil {
+				t.Fatalf("%q: %v", c[0], err)
+			}
+		}
+		d, _ = s.liveLock(a.ID)
+		nw, _ := d.m.span(na, nb)
+		pw, _ := d.m.span(pa, pb)
+		d.mu.Unlock()
+		if nw != "New York" || pw != "Paris" {
+			t.Errorf("threads on New York and Paris are on %q and %q", nw, pw)
+		}
+		if md, _ := s.liveMarkdown(a.ID); md != "# Doc\n\nFlights from New Jersey, New York and Old York are canceled. Paris.\n" {
+			t.Errorf("%q", md)
+		}
+
+		// the same words for words: every thread keeps them, not only the longest (review round 12)
+		b, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nVisit Paris and Rome.\n\nGo to [Oslo](https://example.com/o) now\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(b.ID)
+		ids, rs = chars(d.m)
+		pa, pb = at("Paris")
+		ra, rb := at("Rome")
+		code := d.m.blocks()[2].id.String()
+		d.mu.Unlock()
+		for _, e := range [][2]lid{{pa, pb}, {ra, rb}} {
+			must(t, st.addComment(b.ID, &Comment{AuthorID: u.ID, Body: "?", A: e[0].String(), B: e[1].String()}))
+		}
+		if _, err := s.liveUpdate(p, b.ID, []UpdateOp{{Op: "replace", Find: "Visit Paris and Rome.", With: with("Visit Paris and Rome.")}}); err != nil {
+			t.Fatal(err)
+		}
+		d, _ = s.liveLock(b.ID)
+		pw, _ = d.m.span(pa, pb)
+		rw, _ := d.m.span(ra, rb)
+		d.mu.Unlock()
+		if pw != "Paris" || rw != "Rome" {
+			t.Errorf("replaced by the same words: threads on Paris and Rome are on %q and %q", pw, rw)
+		}
+		// two threads, edits before, between and after them: both keep their words (review round 12)
+		c, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nWe met in New York, then Boston today.\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(c.ID)
+		ids, rs = chars(d.m)
+		ya, yb := at("York")
+		ba, bb := at("Boston")
+		d.mu.Unlock()
+		for _, e := range [][2]lid{{ya, yb}, {ba, bb}} {
+			must(t, st.addComment(c.ID, &Comment{AuthorID: u.ID, Body: "?", A: e[0].String(), B: e[1].String()}))
+		}
+		for _, f := range [][2]string{{"New York, then Boston", "Old York, so Boston"}, {"We met in Old York, so Boston today.", "Old York and Boston!"}} {
+			if _, err := s.liveUpdate(p, c.ID, []UpdateOp{{Op: "replace", Find: f[0], With: with(f[1])}}); err != nil {
+				t.Fatal(err)
+			}
+			d, _ = s.liveLock(c.ID)
+			yw, _ := d.m.span(ya, yb)
+			bw, _ := d.m.span(ba, bb)
+			d.mu.Unlock()
+			if yw != "York" || bw != "Boston" {
+				t.Errorf("%q -> %q: threads on York and Boston are on %q and %q", f[0], f[1], yw, bw)
+			}
+		}
+		// a thread whose last character went: its words are those still there (review round 13)
+		for _, how := range []string{"update", "rewrite"} {
+			e, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nParisian artists met in Paris.\n", nil)
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			ids, rs = chars(d.m)
+			pa, pb = at("Paris.")
+			d.mu.Unlock()
+			must(t, st.addComment(e.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: pb.String()}))
+			if _, err := s.liveUpdate(p, e.ID, []UpdateOp{{Op: "replace", Find: "Paris.", With: with("Paris")}}); err != nil {
+				t.Fatal(err)
+			}
+			if how == "update" {
+				_, err = s.liveUpdate(p, e.ID, []UpdateOp{{Op: "replace", Find: "Parisian artists met in Paris", With: with("Paris")}})
+			} else {
+				d, _ = s.liveLock(e.ID)
+				rev := d.rev
+				d.mu.Unlock()
+				_, _, err = s.opRewrite(p, e.ID, rev, kindMarkdown, "# Doc\n\nParis\n", nil, nil)
+			}
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			pw, _ = d.m.span(pa, pb)
+			d.mu.Unlock()
+			if pw != "Paris" {
+				t.Errorf("%s after its last character went: the thread on Paris is on %q", how, pw)
+			}
+		}
+		// marks a code block hides are the kept words' too: replaced, they go (review round 12)
+		for _, step := range []UpdateOp{{Op: "set", Block: code, Attrs: map[string]any{"type": "code"}},
+			{Op: "replace", Find: "Go to Oslo", With: with("Fly to Oslo")},
+			{Op: "set", Block: code, Attrs: map[string]any{"type": "p"}}} {
+			if _, err := s.liveUpdate(p, b.ID, []UpdateOp{step}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if md, _ := s.liveMarkdown(b.ID); md != "# Doc\n\nVisit Paris and Rome.\n\nFly to Oslo now\n" {
+			t.Errorf("after a code block: %q", md)
+		}
+		// a thread that goes on past what is replaced keeps its words at that end (review round 13)
+		g, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nParisian artists met in Paris today. We saw New York.\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(g.ID)
+		ids, rs = chars(d.m)
+		pa, pb = at("Paris today")
+		na, nb = at("We saw New")
+		d.mu.Unlock()
+		for _, e := range [][2]lid{{pa, pb}, {na, nb}} {
+			must(t, st.addComment(g.ID, &Comment{AuthorID: u.ID, Body: "?", A: e[0].String(), B: e[1].String()}))
+		}
+		for _, f := range [][2]string{{"Parisian artists met in Paris", "Paris"}, {"New York", "Newark and New York"}} {
+			if _, err := s.liveUpdate(p, g.ID, []UpdateOp{{Op: "replace", Find: f[0], With: with(f[1])}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, _ = s.liveLock(g.ID)
+		pw, _ = d.m.span(pa, pb)
+		nw, _ = d.m.span(na, nb)
+		d.mu.Unlock()
+		if pw != "Paris today" || nw != "We saw New" {
+			t.Errorf("threads past what is replaced: on %q and %q", pw, nw)
+		}
+		// blocks replaced with markdown keep what stays, as a rewrite does (review round 13)
+		f, _, err := s.opCreate(p, kindLive, "Doc", "", "# Plan\n\nWe ship on Friday. Payment is due Monday.\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(f.ID)
+		ids, rs = chars(d.m)
+		ya, yb = at("Payment is due Monday")
+		la, lb := at("Plan")
+		bs := d.m.blocks()
+		head, para := bs[0].id.String(), bs[1].id.String()
+		d.mu.Unlock()
+		for _, e := range [][2]lid{{ya, yb}, {la, lb}} {
+			must(t, st.addComment(f.ID, &Comment{AuthorID: u.ID, Body: "?", A: e[0].String(), B: e[1].String()}))
+		}
+		for _, r := range []UpdateOp{{Op: "replace", Block: para, Markdown: with("We ship on **Thursday**. Payment is due Monday.\n"), Force: true},
+			{Op: "replace", Block: head, Markdown: with("## Plan B\n"), Force: true}} {
+			if _, err := s.liveUpdate(p, f.ID, []UpdateOp{r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, _ = s.liveLock(f.ID)
+		yw, _ := d.m.span(ya, yb)
+		lw, _ := d.m.span(la, lb)
+		d.mu.Unlock()
+		if yw != "Payment is due Monday" || lw != "Plan" {
+			t.Errorf("blocks replaced: threads on Payment is due Monday and Plan are on %q and %q", yw, lw)
+		}
+		if md, _ := s.liveMarkdown(f.ID); md != "## Plan B\n\nWe ship on **Thursday**. Payment is due Monday.\n" {
+			t.Errorf("blocks replaced: %q", md)
+		}
+		// the same markdown again, by a rewrite or a block replace: nothing changes (review round 14)
+		md, _ := s.liveMarkdown(f.ID)
+		d, _ = s.liveLock(f.ID)
+		rev := d.rev
+		para = d.m.blocks()[1].id.String()
+		d.mu.Unlock()
+		_, _, err = s.opRewrite(p, f.ID, rev, kindMarkdown, md, nil, nil)
+		must(t, err)
+		_, err = s.liveUpdate(p, f.ID, []UpdateOp{{Op: "replace", Block: para, Markdown: with("We ship on **Thursday**. Payment is due Monday.\n"), Force: true}})
+		must(t, err)
+		d, _ = s.liveLock(f.ID)
+		yw, _ = d.m.span(ya, yb)
+		lw, _ = d.m.span(la, lb)
+		rev2 := d.rev
+		d.mu.Unlock()
+		if yw != "Payment is due Monday" || lw != "Plan" || rev2 != rev {
+			t.Errorf("the same markdown: threads on %q and %q, rev %d -> %d", yw, lw, rev, rev2)
+		}
+		// a thread from one block into the next, its first block replaced: what
+		// stays of it at that block's end keeps it (review round 14)
+		h, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nParisian artists met in Paris\n\ntoday\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(h.ID)
+		ids, rs = chars(d.m)
+		pa, _ = at("Paris")
+		_, tb := at("today")
+		para = d.m.blocks()[1].id.String()
+		d.mu.Unlock()
+		must(t, st.addComment(h.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: tb.String()}))
+		_, err = s.liveUpdate(p, h.ID, []UpdateOp{{Op: "replace", Block: para, Markdown: with("Paris\n"), Force: true}})
+		must(t, err)
+		d, _ = s.liveLock(h.ID)
+		pw, _ = d.m.span(pa, tb)
+		d.mu.Unlock()
+		if pw != "Paris\ntoday" {
+			t.Errorf("a thread into the next block, its first block replaced: on %q", pw)
+		}
+		// a thread's whole words, in the new words twice, once whole: they stay there (review round 15)
+		for _, how := range []string{"update", "rewrite"} {
+			e, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nParis is nice.\n", nil)
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			ids, rs = chars(d.m)
+			pa, pb = at("Paris")
+			rev := d.rev
+			d.mu.Unlock()
+			must(t, st.addComment(e.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: pb.String()}))
+			if how == "update" {
+				_, err = s.liveUpdate(p, e.ID, []UpdateOp{{Op: "replace", Find: "Paris is nice.", With: with("Parisian food is good. Visit Paris.")}})
+			} else {
+				_, _, err = s.opRewrite(p, e.ID, rev, kindMarkdown, "# Doc\n\nParisian food is good. Visit Paris.\n", nil, nil)
+			}
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			ids, rs = chars(d.m)
+			pw, _ = d.m.span(pa, pb)
+			k := slices.Index(ids, pa)
+			d.mu.Unlock()
+			if pw != "Paris" || k < 6 || string(rs[k-6:k]) != "Visit " {
+				t.Errorf("%s: the thread on Paris is on %q at %d of %q", how, pw, k, string(rs))
+			}
+		}
+		// words the old text has twice: the new text's one is not taken for
+		// the thread's, what stays stays (review round 16)
+		for _, how := range []string{"update", "rewrite"} {
+			for _, c := range [][2]string{{"One file, two files", "One file, two "}, {"One file, two", ""}} {
+				e, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nOne file, two file\n", nil)
+				must(t, err)
+				d, _ = s.liveLock(e.ID)
+				ids, rs = chars(d.m)
+				pa, pb = at("file")
+				rev := d.rev
+				d.mu.Unlock()
+				must(t, st.addComment(e.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: pb.String()}))
+				if how == "update" {
+					_, err = s.liveUpdate(p, e.ID, []UpdateOp{{Op: "replace", Find: "One file, two file", With: with(c[0])}})
+				} else {
+					_, _, err = s.opRewrite(p, e.ID, rev, kindMarkdown, "# Doc\n\n"+c[0]+"\n", nil, nil)
+				}
+				must(t, err)
+				d, _ = s.liveLock(e.ID)
+				ids, rs = chars(d.m)
+				pw, _ = d.m.span(pa, pb)
+				before := ""
+				if k := slices.Index(ids, pa); k >= 3 {
+					before = string(rs[3:k])
+				}
+				d.mu.Unlock()
+				if want := map[bool]string{true: "file", false: ""}[c[1] != ""]; pw != want || before != c[1] {
+					t.Errorf("%s to %q: the thread on the second file is on %q after %q", how, c[0], pw, before)
+				}
+			}
+		}
+		// found words that begin inside a word: whole words are as in the document (review round 17)
+		{
+			e, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nThe profile was uploaded. Please attach a file.\n", nil)
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			ids, rs = chars(d.m)
+			pa, pb = at("file")
+			d.mu.Unlock()
+			must(t, st.addComment(e.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: pb.String()}))
+			_, err = s.liveUpdate(p, e.ID, []UpdateOp{{Op: "replace", Find: "file was uploaded. Please attach a file", With: with("file was archived. Get the file ready")}})
+			must(t, err)
+			d, _ = s.liveLock(e.ID)
+			ids, rs = chars(d.m)
+			pw, _ = d.m.span(pa, pb)
+			k := slices.Index(ids, pa)
+			d.mu.Unlock()
+			if pw != "file" || k < 8 || string(rs[k-8:k]) != "Get the " {
+				t.Errorf("found words from inside a word: the thread on file is on %q at %d of %q", pw, k, string(rs))
+			}
+		}
+		// steps of one update see the threads as the steps before left them (review round 14)
+		k, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nParisian artists met in Paris. recently\n", nil)
+		must(t, err)
+		d, _ = s.liveLock(k.ID)
+		ids, rs = chars(d.m)
+		pa, pb = at("Paris.")
+		d.mu.Unlock()
+		must(t, st.addComment(k.ID, &Comment{AuthorID: u.ID, Body: "?", A: pa.String(), B: pb.String()}))
+		_, err = s.liveUpdate(p, k.ID, []UpdateOp{{Op: "replace", Find: ".", With: with("")}, {Op: "replace", Find: "Parisian artists met in Paris recently", With: with("Paris")}})
+		must(t, err)
+		d, _ = s.liveLock(k.ID)
+		pw, _ = d.m.span(pa, pb)
+		d.mu.Unlock()
+		if pw != "Paris" {
+			t.Errorf("its end deleted by an earlier step: the thread on Paris is on %q", pw)
+		}
+	})
+}
+
+// Threads on one character each, many in one session, all keep their words
+// (review round 14).
+func TestLiveThreadWordsOneCharacter(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		a, _, err := s.opCreate(&Principal{User: u, Label: "agent:Claude"}, kindLive, "Doc", "", "# Doc\n\n"+strings.Repeat("2 ", 60)+"\n", nil)
+		must(t, err)
+		d, _ := s.liveLock(a.ID)
+		defer d.mu.Unlock()
+		ids, _ := chars(d.m)
+		var th [][2]lid
+		for i := 3; i < len(ids); i += 2 {
+			th = append(th, [2]lid{ids[i], ids[i]})
+		}
+		rand.New(rand.NewPCG(1, 2)).Shuffle(len(th), func(i, j int) { th[i], th[j] = th[j], th[i] })
+		if got := d.m.threadWords(th); len(got) != len(th) {
+			t.Errorf("%d threads on one character each: %d found", len(th), len(got))
+		}
+	})
+}
+
+// Finding threads' words costs about the text and the threads, not both
+// multiplied (review round 12).
+func TestLiveThreadInCost(t *testing.T) {
+	or := []rune(strings.Repeat("ab", 50000))
+	ids := make([]lid, len(or))
+	for i := range ids {
+		ids[i] = lid{"s", i}
+	}
+	var threads [][2]lid
+	for i := range 20000 {
+		threads = append(threads, [2]lid{ids[len(ids)-1-i], ids[len(ids)-1-i]})
+	}
+	t0 := time.Now()
+	threadIn(ids, or, or, 0, 0, &threadSet{ends: threads, work: liveUpdateWork})
+	if d := time.Since(t0); d > 300*time.Millisecond*slow {
+		t.Fatalf("20000 threads in 100000 characters: %v", d)
+	}
+}
+
+func TestLiveUpdateReplaceKeeps(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		p := &Principal{User: u, Label: "agent:Claude"}
+		a, _, err := s.opCreate(p, kindLive, "Doc", "", "# Doc\n\nThe walrus eats clams.\n", nil)
+		must(t, err)
+		d, _ := s.liveLock(a.ID)
+		cs := d.m.blocks()[1].chars
+		ta, tb := cs[11].id, cs[20].id // "eats clams"
+		rev := d.rev
+		d.mu.Unlock()
+		words := func() string {
+			d, _ := s.liveLock(a.ID)
+			defer d.mu.Unlock()
+			w, _ := d.m.span(ta, tb)
+			return w
+		}
+		with := func(w string) *string { return &w }
+		if _, err := s.liveUpdate(p, a.ID, []UpdateOp{{Op: "replace", Find: "clams", With: with("clams")}}); err != nil {
+			t.Fatal(err)
+		}
+		if d, _ := s.liveDoc(a.ID); d.rev != rev || words() != "eats clams" {
+			t.Fatalf("the same words: rev %d, %q", d.rev, words())
+		}
+		for _, c := range [][3]string{
+			{"eats clams", "eats mussels", "eats mussels"}, // what they share stays, the rest goes inside
+			{"walrus", "Walrus", "eats mussels"},
+			// right after them, where their last character went: in them, as typed there (review round 3)
+			{"mussels", "mussels too", "eats mussels too"},
+			{"The", "Indeed the", "eats mussels too"},
+			{"eats mussels too", "", ""},
+		} {
+			if _, err := s.liveUpdate(p, a.ID, []UpdateOp{{Op: "replace", Find: c[0], With: with(c[1])}}); err != nil {
+				t.Fatalf("%q: %v", c[0], err)
+			}
+			if w := words(); w != c[2] {
+				t.Fatalf("%q -> %q: the thread's words are %q", c[0], c[1], w)
+			}
+		}
+		if md, _ := s.liveMarkdown(a.ID); md != "# Doc\n\nIndeed the Walrus .\n" {
+			t.Fatalf("%q", md)
 		}
 	})
 }

@@ -658,6 +658,7 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	fo, _ := src.createFolder(u.ID, "Sea")
 	src.fileArtifact(u.ID, a.ID, fo.ID)
 	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "why?", Version: 1, Quote: "narwhal", Start: 4, End: 11}))
+	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "live", Quote: "nar", A: "abcdefgh.0", B: "abcdefgh.2"}))
 
 	pgURL := pgDatabase(t)
 	pg, err := openStore(pgURL)
@@ -665,7 +666,7 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	defer pg.close()
 	n, err := migrateStore(src, pg)
 	must(t, err)
-	if n["versions"] != 3 || n["docs"] != 1 || n["tokens"] != 1 || n["comments"] != 1 {
+	if n["versions"] != 3 || n["docs"] != 1 || n["tokens"] != 1 || n["comments"] != 2 {
 		t.Fatalf("counts: %v", n)
 	}
 	if _, err := migrateStore(src, pg); err == nil {
@@ -702,9 +703,34 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 		if !d.Exists || d.Data["n"].(float64) != 1 {
 			t.Fatalf("doc after copy: %+v", d)
 		}
-		if cs, _ := st.comments(m.ID); len(cs) != 1 || cs[0].Quote != "narwhal" || cs[0].End != 11 || cs[0].Author != "A" {
+		if cs, _ := st.comments(m.ID); len(cs) != 2 || cs[0].Quote != "narwhal" || cs[0].End != 11 || cs[0].Author != "A" || cs[1].A != "abcdefgh.0" || cs[1].B != "abcdefgh.2" {
 			t.Fatalf("comments after copy: %+v", cs)
 		}
+	}
+}
+
+// A database from before comments on live documents gets their columns.
+// An older database gets the anchor columns, also one a stopped migration
+// left with only the first (review round 2).
+func TestMigrateCommentAnchors(t *testing.T) {
+	for _, extra := range []string{"", ", anchor_a TEXT NOT NULL DEFAULT ''"} {
+		path := filepath.Join(t.TempDir(), "old.db")
+		db, err := sql.Open("sqlite", path)
+		must(t, err)
+		_, err = db.Exec(`CREATE TABLE comments (id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '',
+			author_id TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL, quote TEXT NOT NULL DEFAULT '',
+			src_start INTEGER NOT NULL DEFAULT 0, src_end INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER NOT NULL DEFAULT 0,
+			edited_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL` + extra + `);
+			INSERT INTO comments(id, artifact_id, author_id, body, version, created_at) VALUES('c_old', 'a1', 'u1', 'old', 1, 1)`)
+		must(t, err)
+		db.Close()
+		st, err := openStore(path)
+		must(t, err)
+		must(t, st.addComment("a1", &Comment{AuthorID: "u1", Body: "new", A: "abcdefgh.0", B: "abcdefgh.4"}))
+		if cs, err := st.comments("a1"); err != nil || len(cs) != 2 || cs[0].B != "abcdefgh.4" || cs[1].ID != "c_old" || cs[1].A != "" {
+			t.Fatalf("%q: %v %+v", extra, err, cs)
+		}
+		st.close()
 	}
 }
 

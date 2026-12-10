@@ -7,6 +7,10 @@ each version, what it promises, and where its limits are. The code is in
 `anchor.go` (versions and deltas), `doctext.go` (page text and markdown)
 and `comments.go` (storage and API).
 
+This page is about markdown documents. On a live document, characters keep
+their ids for good, so a thread simply names its words' first and last
+character: see "Comments" in `docs/live.md`.
+
 ## The model
 
 A document is a list of versions v1, v2, … vN. Each version is a whole
@@ -41,6 +45,13 @@ Carrying a position through one delta follows these rules:
 - **Text that was deleted, with nothing in its place:** the span shrinks to
   a point at the place where the text was. The thread is then "gone": it
   keeps its card, placed at that point, with the words it was written on.
+  On a narrow screen, where only the open thread shows (as a sheet at the
+  bottom), a gone thread has no words to tap: a small pin at that point
+  opens it.
+
+A click on highlighted words opens their thread (again, the next thread on
+them). On a link there, it opens the next thread, not the link; a click while
+the last of their threads is open, or a Ctrl- or Cmd-click, opens the link.
 
 Nothing searches the document for the quoted words. A thread goes where its
 text went, or it is gone. It never jumps to other text that happens to say

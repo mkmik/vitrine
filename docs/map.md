@@ -26,13 +26,13 @@ flowchart LR
 |---|---|---|
 | Single-file HTML pages | ✅ | scripts and styles only from the CDN allowlist |
 | Markdown documents | ✅ | GFM, task lists, footnotes, mermaid; sanitized |
-| Live documents | ✅ | edited together in the browser and by agents (`update`), with cursors, offline edits kept on the device, checkpoints into versions; one replica, no comments yet (see `docs/live.md`) |
+| Live documents | ✅ | edited together in the browser and by agents (`update`), with cursors, offline edits kept on the device, checkpoints into versions; one replica, comments on characters' ids (see `docs/live.md`) |
 | Versions, history, restore | ✅ | every change is a new version, stored gzipped |
 | Edit (find/replace) and rewrite | ✅ | `base_version` check refuses stale writes |
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
 | Import HTML / markdown files | ✅ | `vitrinectl import` |
 | Multi-file artifacts | ⬜ | |
-| Comments | 🟡 | documents only: select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Not in MCP yet |
+| Comments | 🟡 | documents (markdown and live) only: select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Not in MCP yet |
 | Version compaction | ⬜ | |
 
 ## Agents
