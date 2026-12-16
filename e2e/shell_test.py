@@ -39,7 +39,7 @@ with sync_playwright() as p:
     api = lambda pg, path: pg.evaluate("p => fetch(p).then(r => r.json())", path)
     grants = lambda: {g["audience"]: g["level"] for g in api(owner, "/api/artifacts/" + aid)["grants"] or []}
     shown = lambda pg: fr(pg).locator("#h").inner_text() == "shell"
-    notfound = lambda pg: "Not found" in pg.locator("body").inner_text()
+    private = lambda pg: "This artifact is private" in pg.locator("body").inner_text()
     def menu(pg):  # the title menu, opened from closed (Copy link closes it a moment later)
         wait_for(lambda: pg.locator("#titleMenu:popover-open").count() == 0)
         pg.locator("#title").click()
@@ -107,7 +107,7 @@ with sync_playwright() as p:
 
     # --- share dialog ---
     friend.goto(url)
-    check(wait_for(lambda: notfound(friend)), "friend: not shared yet, not found")
+    check(wait_for(lambda: private(friend)), "friend: not shared yet, private page")
     owner.locator("#shareBtn").click()
     check(wait_for(lambda: owner.locator("#share").is_visible() and "(you)" in owner.locator("#people").inner_text()), "share dialog lists the owner")
     owner.locator("#who").fill("friend@example.com")
@@ -130,17 +130,19 @@ with sync_playwright() as p:
     check(wait_for(lambda: shown(friend) and friend.locator("#historyBtn").is_visible()), "friend's open page picks up the new level")
     row.locator("select").last.select_option("none")
     check(wait_for(lambda: "email:friend@example.com" not in grants()), "remove the person's access")
-    check(wait_for(lambda: notfound(friend), 15), "friend's open page loses access")
+    check(wait_for(lambda: private(friend), 15), "friend's open page loses access")
 
     carol.goto(url)
-    check(wait_for(lambda: notfound(carol)), "carol: restricted, not found")
+    check(wait_for(lambda: private(carol)), "carol: restricted, private page")
+    carol.locator("#reqAccess").click()
+    check(wait_for(lambda: carol.locator("#reqAccess").inner_text() == "Request sent"), "carol asks the owner for access")
     owner.locator("#general select").first.select_option("users")
     check(wait_for(lambda: grants().get("users") == "view"), "general access: anyone who signs in")
     carol.goto(url)
     check(wait_for(lambda: shown(carol)), "carol opens it")
     owner.locator("#general select").first.select_option("")
     check(wait_for(lambda: grants() == {}), "general access back to restricted")
-    check(wait_for(lambda: notfound(carol), 15), "carol's open page loses access")
+    check(wait_for(lambda: private(carol), 15), "carol's open page loses access")
     owner.locator("#shareCopy").click()
     check(wait_for(lambda: owner.evaluate("navigator.clipboard.readText()") == url), "share dialog copies the link")
     owner.locator("#share button[value=close]").click()
