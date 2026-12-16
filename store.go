@@ -205,6 +205,13 @@ CREATE TABLE IF NOT EXISTS live_snaps (
   data BLOB NOT NULL,
   PRIMARY KEY (artifact_id, rev)
 );
+-- someone without access asked the owner for it (requests.go)
+CREATE TABLE IF NOT EXISTS access_requests (
+  artifact_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (artifact_id, user_id)
+);
 `
 
 // openStore opens the store named by VITRINE_DB: a postgres:// URL, or a
@@ -732,7 +739,7 @@ func (s *Store) deleteArtifact(id string) error {
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
 		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
 		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`,
-		`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`} {
+		`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`, `DELETE FROM access_requests WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}

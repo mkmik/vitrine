@@ -189,3 +189,11 @@ body.leaving { cursor: progress; }
 body.leaving::before { content: ''; position: fixed; top: 0; left: 0; height: 3px; width: 100%; z-index: 100; background: var(--accent);
   transform-origin: 0 0; animation: leaving 8s cubic-bezier(.1, .7, .3, 1) forwards; }
 @keyframes leaving { from { transform: scaleX(0); } to { transform: scaleX(.95); } }
+
+/* access requests (requests.js) */
+.inbox { position: fixed; right: 16px; bottom: 16px; z-index: 50; width: min(360px, calc(100vw - 32px)); max-height: 60vh; overflow: auto;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 14px; }
+.inbox-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 4px 14px; }
+.inbox-row { padding: 8px 14px 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.inbox-row select { padding-top: 3px; padding-bottom: 3px; font-size: 13px; }
+.inbox-row .err:empty { display: none; }

@@ -76,6 +76,7 @@ flowchart LR
 | Feature | State | Notes |
 |---|---|---|
 | Share levels: view, interact, edit | ✅ | to an email, all users, or public |
+| Access requests | ✅ | a signed-in visitor without access sees a private page (no title) and can ask; the owner allows or denies from a corner card on any page. No email |
 | Creator allowlist | ✅ | `VITRINE_CREATORS` |
 | Sign-in: exedev, oidc, proxy (headers / secret / JWT), dev | ✅ | refuses unsafe configurations at start |
 | Rate limits, trusted proxies | ✅ | |

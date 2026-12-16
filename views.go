@@ -187,6 +187,9 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, boot map[string]
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if c, ok := boot["status"].(int); ok {
+		w.WriteHeader(c)
+	}
 	t.Execute(w, map[string]any{"Boot": string(bj), "Title": boot["title"], "V": assetVer})
 }
 
@@ -286,9 +289,13 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := pathInt(r, "n")
+	if acc.Level == lvNone {
+		s.privatePage(w, r, a, u) // ids are random: saying it exists gives nothing away
+		return
+	}
 	shown, follow, ok := s.resolveView(a, acc, n)
 	if !ok {
-		if acc.Level != lvNone && n != 0 {
+		if n != 0 {
 			http.Redirect(w, r, "/a/"+a.ID, http.StatusFound)
 			return
 		}
