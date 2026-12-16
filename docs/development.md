@@ -22,6 +22,7 @@
 | `migrate.go` | `migrate-store`: copy a whole store between SQLite and Postgres, either way |
 | `server.go` | routes, sessions, CSRF, rate limits |
 | `auth.go` | pluggable browser sign-in: exedev, oidc, proxy (headers or signed JWT), dev; trusted proxies and client addresses |
+| `requests.go` | access requests: the private page a signed-in visitor without access sees, and the owner's inbox (`web/static/requests.js`) |
 | `views.go` | shell page, sandboxed frame/raw content with CSP, UI API |
 | `guide.go` | the `guide` tool's docs for agents |
 | `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
@@ -39,6 +40,7 @@
   `/a/<id>/thumb` uploaded thumbnail image
 - `/?folder=<id>` one of the viewer's folders; `/api/folders` lists, creates, renames, deletes them, `/api/artifacts/<id>/folder` files an artifact
 - `/api/artifacts/<id>/comments` lists a document's comments (`?v=<n>`: placed in version n), adds one; `/comments/<cid>` resolves or reopens a thread, or changes a comment's words (POST), or deletes one
+- `/api/artifacts/<id>/access-request` asks the owner for access; `/api/access-requests` lists the asks for the caller's artifacts, `/api/artifacts/<id>/access-requests/<uid>` allows (`level`) or denies (`none`) one
 - `/mcp` MCP; `/.well-known/oauth-*`, `/oauth/*` OAuth for MCP clients
 - `/` index + search, `/settings` connect agents and personal tokens
 

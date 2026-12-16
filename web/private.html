@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/app.css?v={{.V}}">
+<script src="/static/requests.js?v={{.V}}" defer></script>
+</head>
+<body class="app" data-boot="{{.Boot}}">
+<header class="bar">
+  <a class="home" href="/" aria-label="All artifacts"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5h7v6H4zM13 5h7v4h-7zM13 11h7v8h-7zM4 13h7v6H4z" fill="currentColor"/></svg><b>Artifacts</b></a>
+</header>
+<main class="empty">
+  <h1>This artifact is private</h1>
+  <p class="muted" id="privWho"></p>
+  <p><button class="primary" id="reqAccess">Request access</button></p>
+  <p class="err" id="reqErr"></p>
+  <p><a href="/">All artifacts</a></p>
+</main>
+</body>
+</html>

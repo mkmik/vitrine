@@ -309,6 +309,15 @@ CREATE TABLE live_snaps (
 ALTER TABLE comments ADD COLUMN anchor_a TEXT COLLATE "C" NOT NULL DEFAULT '';
 ALTER TABLE comments ADD COLUMN anchor_b TEXT COLLATE "C" NOT NULL DEFAULT '';
 `,
+	// 9: access requests
+	`
+CREATE TABLE access_requests (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  user_id TEXT COLLATE "C" NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (artifact_id, user_id)
+);
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"
