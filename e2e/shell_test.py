@@ -145,6 +145,39 @@ with sync_playwright() as p:
     check(wait_for(lambda: owner.evaluate("navigator.clipboard.readText()") == url), "share dialog copies the link")
     owner.locator("#share button[value=close]").click()
 
+    # --- the page's #hash rides in the address bar, both ways, in three engines ---
+    DECK = ("<!doctype html><html><body><h1 id=s></h1><p id=r></p><script>document.getElementById('r').textContent = Math.random();"
+            "const show = () => { document.getElementById('s').textContent = location.hash || 'start' }; addEventListener('hashchange', show); show()</script></body></html>")
+    hid = tool("create", title="Hash deck", html=DECK)["id"]
+    hurl = BASE + "/a/" + hid
+    for eng in (p.chromium, p.firefox, p.webkit):
+        b = br if eng is p.chromium else eng.launch()
+        pg = ctx("marko@test") if eng is p.chromium else b.new_context().new_page()
+        if eng is not p.chromium: pg.goto(BASE + "/auth/login?email=marko@test&next=/")
+        n = eng.name
+        inner = lambda: next(f for f in pg.frames if "/c/" in f.url)
+        slide = lambda: fr(pg).locator("#s").inner_text()
+        here = lambda: pg.evaluate("location.href")  # pg.url misses a replaceState made in answer to the frame
+        pg.goto(hurl + "#3")
+        check(wait_for(lambda: slide() == "#3"), n + ": a link's #hash reaches the page")
+        inner().evaluate("location.hash = '#4'")
+        check(wait_for(lambda: here() == hurl + "#4"), n + ": the page's hash change shows in the address bar")
+        inner().evaluate("history.replaceState(null, '', '#5')")
+        check(wait_for(lambda: here() == hurl + "#5"), n + ": so does its replaceState")
+        r0 = fr(pg).locator("#r").inner_text()
+        pg.locator("#reload").click()
+        check(wait_for(lambda: fr(pg).locator("#r").inner_text() not in ("", r0) and slide() == "#5"), n + ": reload runs the page again, on its hash")
+        pg.evaluate("location.hash = '#7'")
+        check(wait_for(lambda: slide() == "#7"), n + ": a hash typed in the address bar reaches the open page")
+        if eng is p.chromium:
+            menu(pg); pg.locator("#copyItem").click()
+            check(wait_for(lambda: pg.evaluate("navigator.clipboard.readText()") == hurl + "#7"), n + ": Copy link keeps the hash")
+        pg.goto(hurl + "/raw#8")
+        check(wait_for(lambda: slide() == "#8"), n + ": the bare page passes its #hash in")
+        inner().evaluate("location.hash = '#9'")
+        check(wait_for(lambda: here() == hurl + "/raw#9"), n + ": and shows the page's")
+        if b is not br: b.close()
+
     # --- deleted while open ---
     tool("delete", id=aid, confirm=aid)
     check(wait_for(lambda: owner.locator("#gone").is_visible() and "deleted" in owner.locator("#gone").inner_text()), "an open page says it was deleted")

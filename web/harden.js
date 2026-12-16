@@ -273,4 +273,33 @@
     e.preventDefault();
     openOut(a.href);
   });
+
+  // 4. the page's #hash rides in the viewer's address bar, both ways, so a
+  // copied link opens a deck on its slide. No need to guard it from page code:
+  // the page can post anything itself, the viewer checks what it gets.
+  if (framed) {
+    var sentHash = W.location.hash;
+    var sendHash = function () {
+      var h = W.location.hash;
+      if (h === sentHash) return;
+      sentHash = h;
+      try { PARENT.postMessage({ __vitrine_hash: 1, hash: h }, '*'); } catch (e) { }
+    };
+    W.addEventListener('hashchange', sendHash);
+    W.addEventListener('popstate', sendHash);
+    // replaceState('#x') changes the hash without a hashchange
+    ['pushState', 'replaceState'].forEach(function (n) {
+      var f = History.prototype[n];
+      History.prototype[n] = function () { try { return apply(f, this, arguments); } finally { sendHash(); } };
+    });
+    // a new #hash typed or pasted into the address bar
+    W.addEventListener('message', function (e) {
+      var m = e.data;
+      if (e.source !== PARENT || !m || m.__vitrine_hash !== 1 || typeof m.hash !== 'string' || m.hash === W.location.hash) return;
+      var u = new URL_(W.location.href);
+      u.hash = m.hash;
+      sentHash = u.hash;
+      W.location.replace(u.href); // replace: the viewer's own hash change already made the history entry
+    });
+  }
 })();
