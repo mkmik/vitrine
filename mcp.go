@@ -254,8 +254,9 @@ func toolDefs() []map[string]any {
 				"outline":   map[string]any{"type": "boolean", "description": "Live: cut long blocks to their first line."},
 				"block":     str("Live: only this block id."),
 				"find":      str("Live: only blocks whose text contains these words (case ignored)."),
-				"since_rev": num("Live: only blocks changed since this rev, and <gone id/> for blocks deleted since."),
+				"since_rev": num("Live: only blocks changed since this rev, each with by (who changed it) and at (when, newest), and <gone id/> for blocks deleted since."),
 				"at_rev":    num("Live: the document as it was at this rev."),
+				"blame":     map[string]any{"type": "boolean", "description": "Live: after each block, who wrote each piece of its text and when. Use it before saying who wrote something."},
 			}, "id"),
 			"annotations": readOnly},
 		{"name": "update", "description": "Change a live document while people edit it: a list of steps, applied in order, all or none. No base_version: words are found by what they say and blocks by id, so others' edits elsewhere don't get in the way. Whole-block replace and delete need if_hash or if_rev from your read (or force). Returns each touched block's id, h and markdown. See guide topic live.",
@@ -542,7 +543,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if err != nil {
 			return errResult(err)
 		}
-		na, err := s.opRestore(art.ID, a.Version, base, p.Label)
+		na, err := s.opRestore(art.ID, a.Version, base, p.Label, p.writer())
 		if err != nil {
 			return errResult(err)
 		}

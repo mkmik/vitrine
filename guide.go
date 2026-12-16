@@ -174,7 +174,8 @@ read gives it as blocks, one per line, as it is this moment:
 <b id="0.0" h="1a2b3c4d"># Plan</b>
 <b id="sk2m9x4q1.7" h="9f8e7d6c">The first paragraph, with **bold**.</b>
 </doc>
-id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones), at_rev (the document as it was; needs edit access).
+id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones; each says by="who changed it" at="when"), at_rev (the document as it was; needs edit access), blame (after each block a line <by id="…"><w who="Ann" at="2026-12-16T13:05:00Z">her words</w><w who="Claude for Bob" at="…">its words</w></by>: who typed each piece of the text and when; agents show as "agent for person"; marks and deletions are not in it, since_rev's by has those).
+Before saying who wrote or changed something, read with blame or since_rev: several people may have typed in the same line.
 
 update(id, ops) runs steps in order, all or none. It needs no base_version: others may type anywhere else meanwhile.
 - {"op":"replace","find":"old words","with":"new words"}: words inside one block, as people see them (no markdown syntax). find must occur once, or pass nth (1 = first). The new words keep the marks of the first word replaced.

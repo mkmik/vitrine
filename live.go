@@ -571,15 +571,16 @@ func copySeqs(m map[string]int) map[string]int {
 }
 
 // serverOps commits operations the server wrote (agents, restores): all
-// of them or, if one would fail, none.
-func (s *Server) serverOps(d *liveDoc, w *opWriter, ops []LOp, by string) ([]liveLogged, error) {
+// of them or, if one would fail, none. by is whom the versions credit,
+// owner whom the log does (Principal.writer).
+func (s *Server) serverOps(d *liveDoc, w *opWriter, ops []LOp, by, owner string) ([]liveLogged, error) {
 	ops = splitSpans(ops)
 	pushes := make([]pushOp, len(ops))
 	for i := range ops {
 		raw, _ := json.Marshal(&ops[i])
 		pushes[i] = pushOp{Sess: w.sess, Seq: i + 1, Op: raw, G: 1} // one edit: all or none
 	}
-	logged, rejects, err := s.commit(d, pushes, by, true)
+	logged, rejects, err := s.commitAs(d, pushes, by, owner, true)
 	if err != nil {
 		return nil, err
 	}
@@ -994,7 +995,7 @@ func (s *Server) threadEnds(id string) [][2]lid {
 // liveReplace makes the document say md (restore, rewrite), if it is still
 // at baseRev, or its newest version is still baseHead (either may be nil).
 // It returns the rev that says md.
-func (s *Server) liveReplace(id, md, by, note string, baseRev, baseHead *int) (int, error) {
+func (s *Server) liveReplace(id, md, by, owner, note string, baseRev, baseHead *int) (int, error) {
 	threads := s.threadEnds(id)
 	d, err := s.liveLock(id)
 	if err != nil {
@@ -1020,7 +1021,7 @@ func (s *Server) liveReplace(id, md, by, note string, baseRev, baseHead *int) (i
 		}
 	}
 	w := newOpWriter()
-	if _, err := s.serverOps(d, w, replaceOps(d.m, parseLiveMD(md), w, d.m.threadWords(threads)...), by); err != nil {
+	if _, err := s.serverOps(d, w, replaceOps(d.m, parseLiveMD(md), w, d.m.threadWords(threads)...), by, owner); err != nil {
 		return 0, err
 	}
 	rev := d.rev
@@ -1048,10 +1049,12 @@ type liveReadArgs struct {
 	Find     string `json:"find"`
 	SinceRev *int   `json:"since_rev"`
 	AtRev    *int   `json:"at_rev"`
+	Blame    bool   `json:"blame"`
 }
 
 // liveRead writes the document for an agent: one line per block,
-// <b id=... h=...>markdown</b>, inside <doc rev=...>.
+// <b id=... h=...>markdown</b>, inside <doc rev=...>; with since_rev, a
+// changed block's by and at; with blame, a <by> line after each block.
 func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, error) {
 	d, err := s.liveLock(id)
 	if err != nil {
@@ -1070,7 +1073,9 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 	}
 	bs := m.blocks()
 	mds := blockMD(bs)
+	nm := &names{st: s.st, seen: map[string]string{}}
 	var old map[string]string
+	var changes map[string]*blockChange
 	if ra.SinceRev != nil {
 		if *ra.SinceRev < 0 || *ra.SinceRev > rev {
 			return nil, "", oerr("invalid_argument", "since_rev must be 0 to %d", rev)
@@ -1083,6 +1088,23 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 		for _, b := range om.blocks() {
 			old[b.id.String()] = blockHash(&b)
 		}
+		log, err := s.st.liveLog(id, *ra.SinceRev, rev)
+		if err != nil {
+			return nil, "", err
+		}
+		changes = changedBy(m, log, nm)
+	}
+	var writers writerOf
+	var startWho string
+	var startAt int64
+	if ra.Blame {
+		// ponytail: reads the whole log each time; keep the writers on liveDoc if blame gets frequent
+		log, err := s.st.liveLog(id, 0, rev)
+		if err != nil {
+			return nil, "", err
+		}
+		writers = newWriterOf(log)
+		startWho, startAt = s.st.liveStart(id)
 	}
 	var w strings.Builder
 	fmt.Fprintf(&w, "<doc rev=\"%d\" blocks=\"%d\">\n", rev, len(bs))
@@ -1112,7 +1134,14 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 				body = string(r[:min(len(r), 100)]) + " …"
 			}
 		}
-		fmt.Fprintf(&w, "<b id=\"%s\" h=\"%s\">%s</b>\n", b.id, h, strings.ReplaceAll(body, "</b>", "<\\/b>"))
+		var by string
+		if old != nil {
+			by = changes[b.id.String()].attrs()
+		}
+		fmt.Fprintf(&w, "<b id=\"%s\" h=\"%s\"%s>%s</b>\n", b.id, h, by, strings.ReplaceAll(body, "</b>", "<\\/b>"))
+		if ra.Blame {
+			w.WriteString(blameLine(b, writers, nm, startWho, startAt) + "\n")
+		}
 		shown++
 	}
 	if old != nil && ra.Block == "" { // one block: it is there, or block_gone below
@@ -1122,7 +1151,7 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 		}
 		sort.Strings(gone)
 		for _, k := range gone {
-			fmt.Fprintf(&w, "<gone id=\"%s\"/>\n", k)
+			fmt.Fprintf(&w, "<gone id=\"%s\"%s/>\n", k, changes[k].attrs())
 		}
 	}
 	w.WriteString("</doc>")
@@ -1217,7 +1246,7 @@ func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[stri
 		touched[i] = ops
 		all = append(all, ops...)
 	}
-	if _, err := s.serverOps(d, w, all, p.Label); err != nil {
+	if _, err := s.serverOps(d, w, all, p.Label, p.writer()); err != nil {
 		return nil, err
 	}
 	// what each step wrote, as it reads now

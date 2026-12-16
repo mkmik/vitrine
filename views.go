@@ -592,7 +592,7 @@ func (s *Server) apiRestore(w http.ResponseWriter, r *http.Request) {
 		Version int `json:"version"`
 	}
 	readBody(r, &req)
-	na, err := s.opRestore(a.ID, req.Version, a.Head, "user:"+ss.User.Email)
+	na, err := s.opRestore(a.ID, req.Version, a.Head, "user:"+ss.User.Email, "uid:"+ss.User.ID)
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return

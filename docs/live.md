@@ -229,6 +229,17 @@ For long writing an agent first inserts a placeholder, then replaces it.
 Each agent edit shows its own cursor for a few seconds. See the `live`
 section of the `guide` tool.
 
+An agent can also see who wrote what (`live_blame.go`), so it doesn't guess
+when several people typed in one line. Every stored operation keeps its
+writer (a person, or an agent and the person it acts for) and time:
+
+- `read` with `blame` adds, after each block, its text in pieces, one per
+  writer, each with the time of its newest insert. Text the document
+  started with is credited to the version it started from.
+- `read` with `since_rev` adds to each changed (or gone) block who changed
+  it since then and when. This covers deletions and formatting, which
+  blame doesn't show.
+
 ## The editor
 
 The editor is ProseMirror (`web/pm.js`, bundled by `tools/pmbundle`), with
