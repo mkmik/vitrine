@@ -9,7 +9,7 @@ runtime, markdown documents, the page hardening and sign-in.
 | `mcp_test.py` | MCP tools, conflicts, edits, sharing, search |
 | `oauth_test.py` | OAuth 2.1 for MCP clients: registration, PKCE, consent, rotation, reuse; pinned and public views (runs after `mcp_test`) |
 | `browser_test.py` | shell, live reload, db / room / user across users and tabs, `sample` with consent |
-| `shell_test.py` | the bar around a page: reload, source and bare-page links, copy link, copy as markdown, the thumbnail dialog (current view, upload, refused file), the share dialog (people, levels, removal, general access) as other users see it, a page deleted while open |
+| `shell_test.py` | the bar around a page: reload, source and bare-page links, copy link, copy as markdown, the page's `#hash` kept in the address bar both ways (three engines), the thumbnail dialog (current view, upload, refused file), the share dialog (people, levels, removal, general access) as other users see it, a page deleted while open |
 | `offline_test.py` | saved copies first (`fromCache`), HTTP fallback, polling |
 | `md_test.py` | markdown documents: rendering, sanitizer, images, links, reading position |
 | `live_test.py` | live documents: the editor, typing, shortcuts, paste, two people typing at once (and random keys from both), cursors, an agent's `update` shown live, a viewer, offline edits kept across a reload and sent on reconnect, older versions, in three engines |

@@ -109,12 +109,16 @@
     if (liveOn && state.connected) wsSend({ op: 'live.leave' }).catch(function () { });
     liveOn = false; liveGen++; // what the editor asked for, or is about to get, belongs to the page being left
     // a live document's editor is version 0: the document as it is now
-    frame.src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
+    var src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
+    // the page gets the address bar's #hash (see onHash); a URL that differs from the one shown
+    // in its hash only would just scroll the page that is there: a reload gets a new URL
+    if (location.hash && frame.src.split('#')[0] === new URL(src, location.href).href) src += '&r=' + Date.now();
+    frame.src = src + location.hash;
     render();
   }
   function goVersion(n, follow) {
     state.follow = follow;
-    history.replaceState(null, '', follow ? '/a/' + A.id : '/a/' + A.id + '/v/' + n);
+    history.replaceState(null, '', (follow ? '/a/' + A.id : '/a/' + A.id + '/v/' + n) + location.hash);
     load(n);
   }
   $('auto').addEventListener('change', function (e) {
@@ -129,7 +133,7 @@
   $('copyItem').addEventListener('click', function () {
     var label = this.querySelector('span');
     if (!navigator.clipboard) return menu.hidePopover();
-    navigator.clipboard.writeText(A.url).then(function () {
+    navigator.clipboard.writeText(A.url + location.hash).then(function () {
       label.textContent = 'Copied';
       setTimeout(function () { menu.hidePopover(); label.textContent = 'Copy link'; }, 700);
     }, function () { menu.hidePopover(); });
@@ -146,7 +150,7 @@
     }, function (e) { menu.hidePopover(); alert(e.message); });
   });
   $('copyBtn').addEventListener('click', function () {
-    if (navigator.clipboard) navigator.clipboard.writeText(A.url).then(function () { $('copyBtn').textContent = 'Copied'; setTimeout(function () { $('copyBtn').textContent = 'Copy link'; }, 1500); });
+    if (navigator.clipboard) navigator.clipboard.writeText(A.url + location.hash).then(function () { $('copyBtn').textContent = 'Copied'; setTimeout(function () { $('copyBtn').textContent = 'Copy link'; }, 1500); });
   });
 
   // title menu: rename, duplicate
@@ -429,7 +433,7 @@
   });
   $('shareCopy').addEventListener('click', function () {
     var b = this;
-    navigator.clipboard.writeText(A.url).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy link'; }, 1500); });
+    navigator.clipboard.writeText(A.url + location.hash).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy link'; }, 1500); });
   });
   $('grantBtn').addEventListener('click', function (e) {
     e.preventDefault();
@@ -674,6 +678,7 @@
     var m = ev.data;
     if (m && m.__vitrine_md === 1) { if (typeof m.y === 'number') mdPos = m; return; }
     if (m && m.__vitrine_open === 1 && typeof m.url === 'string') { openOut(m.url); return; }
+    if (m && m.__vitrine_hash === 1) { onHash(m.hash); return; }
     if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown' || A.kind === 'live') onDoc(m); return; }
     if (m && m.__vitrine_l === 1) { if (A.kind === 'live') onLive(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
@@ -711,6 +716,18 @@
     } else if (m.t === 'sample.abort') {
       var c = samplesInFlight.get(gen + ':' + m.id); if (c) c.abort();
     }
+  });
+
+  // The page's #hash (web/harden.js) is kept in the address bar, so the link
+  // and Copy link open the page where it is: a deck on its slide. A hash
+  // typed or pasted there goes to the page. Not a new history entry: the
+  // frame's own hash change already made one.
+  function onHash(h) {
+    if (typeof h !== 'string' || (h && h.charAt(0) !== '#') || h.length > 2048 || h === location.hash) return;
+    history.replaceState(history.state, '', location.pathname + location.search + h);
+  }
+  window.addEventListener('hashchange', function () {
+    if (frame.contentWindow) frame.contentWindow.postMessage({ __vitrine_hash: 1, hash: location.hash }, '*');
   });
 
   // ---------------- live documents ----------------
