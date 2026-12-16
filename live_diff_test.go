@@ -390,23 +390,29 @@ func TestLiveReplaceOpsMoveCheckBudget(t *testing.T) {
 var slow time.Duration = 1
 
 // Looking for threads' words costs about the text, not the text for each
-// thread (review round 12).
+// thread (review round 12). Timed against the same call with one thread, so a
+// slow or busy machine (or the race detector) slows both alike.
 func TestLiveReplaceOpsThreadsCost(t *testing.T) {
 	var lb strings.Builder
 	for i := 0; lb.Len() < 400000; i++ {
 		fmt.Fprintf(&lb, "%d ", i)
 	}
 	long := lb.String()
-	m := liveFromMarkdown("```\n" + long + "\n```\n")
-	ids, _ := chars(m)
-	var threads [][2]lid
-	for i := range 2000 { // on its start, each one longer
-		threads = append(threads, [2]lid{ids[0], ids[i]})
+	run := func(n int) time.Duration {
+		m := liveFromMarkdown("```\n" + long + "\n```\n")
+		ids, _ := chars(m)
+		var threads [][2]lid
+		for i := range n { // on its start, each one longer
+			threads = append(threads, [2]lid{ids[0], ids[i]})
+		}
+		t0 := time.Now()
+		replaceOps(m, parseLiveMD("```\n"+long+"!\n```\n"), newOpWriter(), threads...)
+		return time.Since(t0)
 	}
-	t0 := time.Now()
-	replaceOps(m, parseLiveMD("```\n"+long+"!\n```\n"), newOpWriter(), threads...)
-	if d := time.Since(t0); d > 300*time.Millisecond*slow {
-		t.Fatalf("2000 threads in 400000 characters: %v", d)
+	one, many := run(1), run(2000)
+	t.Logf("1 thread: %v, 2000 threads: %v", one, many)
+	if many > 10*one {
+		t.Fatalf("2000 threads in 400000 characters: %v, 1 thread: %v", many, one)
 	}
 }
 
