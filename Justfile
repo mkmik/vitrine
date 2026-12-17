@@ -6,6 +6,7 @@
 
 port := env("VITRINE_DEV_PORT", "28787")
 email := "me@example.com"
+mcp_url := env("VITRINE_MCP_URL", "")
 
 export VITRINE_AUTH := "dev"
 export VITRINE_ADDR := "127.0.0.1:" + port
@@ -19,12 +20,21 @@ _token := 'set -euo pipefail; export VITRINE_TOKEN=$(go run . token --email ' + 
 serve:
     go run .
 
-# claude with only the vitrine-dev MCP; extra args go to claude
+# claude with only the vitrine-dev MCP; extra args go to claude.
+# Set mcp_url (or VITRINE_MCP_URL) to use a hosted vitrine instead, e.g.
+#   just mcp_url=https://vitrine.example.com/mcp claude
+# The hosted one signs you in through /mcp in the session.
 [positional-arguments]
 claude *args:
     #!/usr/bin/env bash
-    {{_token}}
-    claude --strict-mcp-config --mcp-config "{\"mcpServers\":{\"vitrine-dev\":{\"type\":\"http\",\"url\":\"$VITRINE_BASE_URL/mcp\",\"headers\":{\"Authorization\":\"Bearer $VITRINE_TOKEN\"}}}}" "$@"
+    set -euo pipefail
+    if [ -n "{{mcp_url}}" ]; then
+      cfg='{"mcpServers":{"vitrine-dev":{"type":"http","url":"{{mcp_url}}"}}}'
+    else
+      {{_token}}
+      cfg="{\"mcpServers\":{\"vitrine-dev\":{\"type\":\"http\",\"url\":\"$VITRINE_BASE_URL/mcp\",\"headers\":{\"Authorization\":\"Bearer $VITRINE_TOKEN\"}}}}"
+    fi
+    claude --strict-mcp-config --mcp-config "$cfg" "$@"
 
 # codex with a vitrine-dev MCP added; extra args go to codex
 [positional-arguments]
