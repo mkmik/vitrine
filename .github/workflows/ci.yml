@@ -53,5 +53,5 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: ko-build/setup-ko@v0.9
+      - uses: ko-build/setup-ko@v0.10
       - run: ko build --bare --platform=linux/amd64,linux/arm64 --tags=latest,${{ github.sha }} .
