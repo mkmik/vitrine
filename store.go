@@ -34,6 +34,8 @@ type Store struct {
 	pagesMu       sync.Mutex
 	pages         map[string]docMap // the pages of versions read last (comments.go)
 	pagesSize     int               // their characters
+	anchorsMu     sync.Mutex
+	anchors       map[string]map[string]int // where the threads are in the html pages read last (comments.go)
 }
 
 const sqlSchema = `

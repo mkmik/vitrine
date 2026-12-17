@@ -31,6 +31,8 @@ type Server struct {
 	trustNets []netip.Prefix // VITRINE_TRUSTED_PROXIES
 	trustAny  bool
 
+	anchorMu sync.Mutex // one thread at a time goes into a page (anchorHTML)
+
 	mu          sync.Mutex
 	mcpSessions map[string]*mcpSession
 	limiters    map[string]*bucket

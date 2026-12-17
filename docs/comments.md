@@ -160,6 +160,91 @@ inside a span but never start or end one.
 - **Version compaction.** Dropping old versions would also need their
   deltas merged.
 
+## Comments on pages
+
+An html page is the agent's own HTML, and often its scripts draw most of
+what shows. There are no words to follow through versions, so a thread on a
+page is on an element, and the page itself says which: the thread's id is
+in an attribute of the element, written into the page's source.
+
+    <section data-vitrine-comment="c_x1 c_y2">
+
+The code is in `htmlanchor.go`, `web/pick.js` (in the frame) and the
+"comments (pages)" part of `web/static/shell.js`.
+
+**Picking.** The frame serves every element start tag of the source with its
+ordinal, `data-vitrine-at="7"`, counted the way the Go HTML tokenizer reads
+the source (script, style and textarea contents are text, as in browsers).
+Since vitrine writes the attribute into the bytes the browser parses, the
+browser's element 7 is the source's start tag 7 by construction. The
+tokenizer is not the browser's tree builder, though: in svg, say, CDATA is
+text, and it may see a tag there. So the tagged page is parsed again with
+Go's html parser, which builds the tree as browsers do, and an ordinal that
+no element has as its own attribute is left out (and the check repeated,
+since that can change what follows). The server takes a thread only on an
+element the frame has an ordinal for. A page with more than 50000 elements,
+or too deep for the parser (512 open elements), gets none, and takes no
+threads: the viewer says so. In pick mode the frame outlines
+the element under the pointer that has an ordinal: one a script made has
+none, so the nearest ancestor that has one is taken. So is one whose
+ordinal is on other elements too: copies (`cloneNode`, `innerHTML` used
+again) carry it, and a `<template>`'s contents get none for that reason. The
+click, and on a phone the tap, never reaches the page: the picker's
+listeners are the first on the window, before the page's scripts run.
+
+**Adding a thread.** The viewer sends the version it shows, the ordinal and
+the element's text (shown as the thread's quote). The server writes the
+new thread's id into that start tag of the latest version, as a new version
+with the note `comment`, by the person commenting. That needs only interact
+access: the server writes the change, and it is only that attribute.
+Attributes don't change the order of tags, so ordinals in a version stay
+right in a `comment` version after it. A reader on an older version can
+still comment as long as only `comment` versions came since; otherwise the
+element may have moved and they pick again (409).
+
+Viewers on the version before a `comment` version take it as shown without
+loading the frame again (the `head` event says `anchor`): the page they have
+is that version, but for the attribute, and nobody loses what they did in
+it. For the same reason an agent's `edit` whose `base_version` is older only
+by `comment` versions applies to the latest page instead of being refused.
+
+Each thread stores the whole page again, so threads on pages are limited
+per page and per person, weighted by the page's size, on top of each
+person's limit on comments. One
+thread at a time goes into a page.
+
+While someone picks or writes a comment, a new version waits (as on
+documents). When they pick with a newer version waiting, or their element
+turns out to be in a page an agent has replaced since, the viewer loads the
+new version and they pick again there; the words they typed stay.
+
+**Where a thread is.** On version n, a thread is on the first element whose
+`data-vitrine-comment` lists its id. With none, it is gone, shown with its
+quote. Nothing searches for its text.
+
+**Agents.** `read` on a page lists its open threads under `comments`, with
+their words, and the guide asks agents to keep the attribute on its element
+when they change it, and to move it along when they move or rebuild what it
+shows. An agent that drops it orphans the thread: `edit` and `rewrite` then
+say which threads it took off the page, so it can put them back.
+
+**Threads stay out of the page.** Only ids go in. The words stay in the
+comments table: replies, edits, resolving and deleting then never write
+versions, a deleted comment is gone from history too, and the page's
+scripts, which anyone with edit access writes, can't read what people said
+unless they are shown it. They can post the frame's messages, so the viewer
+takes what the frame says as hints: the person writes every comment in the
+viewer's panel, and the server checks the element.
+
+Changing your own words in a thread on a page works as on a document: it
+changes the row, not the page, so no version is made.
+
+What is not done: deleting a thread leaves its id in the page (read does
+not list it; an agent may drop it); a thread whose row fails to store after its id went in leaves the id alone in
+the page (the person tries again, with a new id). Elements of svg titles
+and the like, which the tokenizer reads as text, have no ordinal: picking
+there takes the element around them.
+
 ## Why not a CRDT
 
 A CRDT gives every character a permanent identity, and it merges edits that

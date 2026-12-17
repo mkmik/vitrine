@@ -57,7 +57,7 @@ func readScripts(names ...string) string {
 }
 
 var (
-	runtimeSrc = sync.OnceValue(func() string { return readScripts("harden.js", "runtime.js") })
+	runtimeSrc = sync.OnceValue(func() string { return readScripts("harden.js", "runtime.js", "pick.js") })
 	// outside the viewer (thumbnails, the bare page) claude.use has no shell to
 	// talk to and always gives null: the full runtime would be 12 KB of dead
 	// weight on every thumbnail in the list
@@ -321,6 +321,9 @@ func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, html, mode, an
 		return
 	}
 	contentHeaders(h, s.contentCSP(ancestors))
+	if mode == "frame" { // for comments on its elements (htmlanchor.go)
+		html = tagElements(html)
+	}
 	w.Write([]byte(injectRuntime(html, s.runtimeJS(mode, y))))
 }
 

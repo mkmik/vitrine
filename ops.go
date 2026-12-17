@@ -206,7 +206,15 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if a.Kind == kindLive {
 		return nil, oerr("invalid_argument", "%s is a live document: change it with update (find-and-replace is {\"op\":\"replace\",\"find\":...,\"with\":...}), which needs no base_version", a.ID)
 	}
-	if base != a.Head {
+	// people commenting on a page's elements make versions that only add a
+	// thread's id (htmlanchor.go): edits based before them apply to the head
+	moved := false
+	if base != a.Head && a.Kind == kindHTML && base >= 1 && base < a.Head {
+		if moved, err = s.st.onlyAnchors(a.ID, base, a.Head); err != nil {
+			return nil, err
+		}
+	}
+	if base != a.Head && !moved {
 		return nil, conflictErr(a, base)
 	}
 	cur, err := s.st.versionHTML(a.ID, a.Head)
@@ -214,13 +222,16 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 		return nil, err
 	}
 	html, err := applyEdits(cur, edits)
+	if oe, ok := err.(*opError); ok && moved {
+		oe.Msg += fmt.Sprintf(" People commented on elements of the page since version %d, which put data-vitrine-comment attributes into it: the text may be there with one.", base)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := s.checkContent(a.Kind, html); err != nil {
 		return nil, err
 	}
-	na, err := s.st.writeVersion(a.ID, base, html, title, nil, p.Label, "")
+	na, err := s.st.writeVersion(a.ID, a.Head, html, title, nil, p.Label, "")
 	if err == errConflict {
 		return nil, conflictErr(na, base)
 	}

@@ -576,12 +576,21 @@ func (h *Hub) connsOf(aid string) []*wsConn {
 	return out
 }
 
-func (h *Hub) artifactChanged(a *Artifact) {
+func (h *Hub) artifactChanged(a *Artifact) { h.headChanged(a, false) }
+
+// headChanged tells a new head to its viewers. anchor: it only added a
+// comment thread's id to an element of a page, so a viewer on the version
+// before can take it as shown, without loading the frame again.
+func (h *Hub) headChanged(a *Artifact, anchor bool) {
 	for _, c := range h.connsOf(a.ID) {
 		c.mu.Lock()
 		c.caps = a.Caps()
 		c.mu.Unlock()
-		c.push(map[string]any{"ev": "head", "head": a.Head, "title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities})
+		m := map[string]any{"ev": "head", "head": a.Head, "title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities}
+		if anchor {
+			m["anchor"] = true
+		}
+		c.push(m)
 	}
 }
 

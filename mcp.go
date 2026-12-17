@@ -456,6 +456,15 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		} else if shown != art.Head {
 			out["note"] = fmt.Sprintf("This is version %d; the head is %d. Edits must use base_version %d.", shown, art.Head, art.Head)
 		}
+		if art.Kind == kindHTML && mayComment(acc) {
+			ts, err := s.pageThreads(art.ID, shown)
+			if err != nil {
+				return errResult(err)
+			}
+			if len(ts) > 0 {
+				out["comments"] = ts
+			}
+		}
 		return textResult(out, html)
 	case "edit":
 		base, e := needBase()
@@ -466,7 +475,12 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if err != nil {
 			return errResult(err)
 		}
-		return textResult(map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head, "applied": len(a.Edits)})
+		out := map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head, "applied": len(a.Edits)}
+		if base != art.Head-1 { // applied to a later page, with threads people added since (opEdit)
+			out["note"] = fmt.Sprintf("People commented on elements of the page after version %d: it applied to version %d, which has their data-vitrine-comment ids. Read the page before an edit that touches those elements.", base, art.Head-1)
+		}
+		s.warnDropped(art, out)
+		return textResult(out)
 	case "update":
 		art, _, err := s.loadForAgent(p, a.ID, lvEdit)
 		if err != nil {
@@ -497,6 +511,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if art.Kind == kindLive {
 			out["rev"] = rev
 		}
+		s.warnDropped(art, out)
 		return textResult(out)
 	case "list", "search":
 		lim := a.Limit
@@ -546,7 +561,9 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if err != nil {
 			return errResult(err)
 		}
-		return textResult(map[string]any{"id": na.ID, "version": na.Head, "restored_from": a.Version})
+		out := map[string]any{"id": na.ID, "version": na.Head, "restored_from": a.Version}
+		s.warnDropped(na, out)
+		return textResult(out)
 	case "share":
 		art, _, err := s.loadForAgent(p, a.ID, lvOwner)
 		if err != nil {
