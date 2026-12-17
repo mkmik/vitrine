@@ -138,7 +138,7 @@ func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string
 		if err := s.checkContent(kindLive, html); err != nil {
 			return nil, 0, err
 		}
-		rev, err := s.liveReplace(a.ID, html, p.Label, "rewritten", &base, nil)
+		rev, err := s.liveReplace(a.ID, html, p.Label, p.writer(), "rewritten", &base, nil)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -242,7 +242,7 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	return na, nil
 }
 
-func (s *Server) opRestore(id string, version, base int, author string) (*Artifact, error) {
+func (s *Server) opRestore(id string, version, base int, author, owner string) (*Artifact, error) {
 	html, err := s.st.versionHTML(id, version)
 	if err != nil {
 		return nil, oerr("not_found", "no version %d", version)
@@ -255,7 +255,7 @@ func (s *Server) opRestore(id string, version, base int, author string) (*Artifa
 		if base != a.Head {
 			return nil, conflictErr(a, base)
 		}
-		if _, err := s.liveReplace(id, html, author, fmt.Sprintf("restored from v%d", version), nil, &base); err != nil {
+		if _, err := s.liveReplace(id, html, author, owner, fmt.Sprintf("restored from v%d", version), nil, &base); err != nil {
 			return nil, err
 		}
 		return s.st.artifact(id)

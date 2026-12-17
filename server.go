@@ -493,6 +493,15 @@ type Principal struct {
 	Label    string // author label for versions
 }
 
+// writer is who a live document's log says wrote an edit: the label, and
+// the user an agent acts for (live_blame.go reads it).
+func (p *Principal) writer() string {
+	if p.User == nil {
+		return p.Label
+	}
+	return p.Label + " uid:" + p.User.ID
+}
+
 func (s *Server) bearer(r *http.Request) (*Principal, bool) {
 	h := r.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "Bearer ") {

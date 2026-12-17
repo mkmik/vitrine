@@ -478,7 +478,7 @@ func TestLiveCheckpoint(t *testing.T) {
 			t.Fatal("idle document kept")
 		}
 		// restore writes the old text through the live copy
-		na, err := s.opRestore(a.ID, 1, 2, "user:ann@example.com")
+		na, err := s.opRestore(a.ID, 1, 2, "user:ann@example.com", "user:ann@example.com")
 		must(t, err)
 		if na.Head != 3 {
 			t.Fatalf("head %d", na.Head)
@@ -486,7 +486,7 @@ func TestLiveCheckpoint(t *testing.T) {
 		if md, _ := s.liveMarkdown(a.ID); md != "start\n" {
 			t.Fatalf("%q", md)
 		}
-		if _, err := s.opRestore(a.ID, 1, 2, "x"); err == nil {
+		if _, err := s.opRestore(a.ID, 1, 2, "x", "x"); err == nil {
 			t.Fatal("restore with an old base")
 		}
 		// deleting drops the copy; nothing writes to it after
@@ -1035,7 +1035,7 @@ func TestLiveReviewFixes(t *testing.T) {
 
 		// a rewrite bigger than one insert may hold
 		long := strings.Repeat("abcdefghij", 2500) // 25000 characters
-		if _, err := s.liveReplace(a.ID, "# Big\n\n"+long+"\n", "agent:Claude", "", nil, nil); err != nil {
+		if _, err := s.liveReplace(a.ID, "# Big\n\n"+long+"\n", "agent:Claude", "agent:Claude", "", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if md, _ := s.liveMarkdown(a.ID); md != "# Big\n\n"+long+"\n" {
@@ -1047,7 +1047,7 @@ func TestLiveReviewFixes(t *testing.T) {
 		rev := d.rev
 		w := newOpWriter()
 		ops := append(deleteBlocksOps(d.m.blocks(), 1, 2), LOp{Op: "set", ID: "nosuch.1", Attrs: map[string]any{"type": "h"}})
-		_, err = s.serverOps(d, w, ops, "agent:Claude")
+		_, err = s.serverOps(d, w, ops, "agent:Claude", "agent:Claude")
 		after := d.rev
 		d.mu.Unlock()
 		if err == nil || after != rev {
@@ -1069,7 +1069,7 @@ func TestLiveReviewFixes(t *testing.T) {
 		for i := 0; i < 25000; i++ {
 			frag.WriteString("ab")
 		}
-		_, err = s.liveReplace(a.ID, frag.String()+"\n", "agent:Claude", "", nil, nil)
+		_, err = s.liveReplace(a.ID, frag.String()+"\n", "agent:Claude", "agent:Claude", "", nil, nil)
 		must(t, err)
 		d.mu.Lock()
 		var dead []lid
@@ -1078,15 +1078,15 @@ func TestLiveReviewFixes(t *testing.T) {
 				dead = append(dead, c.id)
 			}
 		}
-		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf(dead)}}, "agent:Claude")
+		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf(dead)}}, "agent:Claude", "agent:Claude")
 		d.mu.Unlock()
 		must(t, err)
-		if _, err := s.liveReplace(a.ID, "short\n", "agent:Claude", "", nil, nil); err != nil {
+		if _, err := s.liveReplace(a.ID, "short\n", "agent:Claude", "agent:Claude", "", nil, nil); err != nil {
 			t.Fatalf("rewriting a fragmented document: %v", err)
 		}
 
 		// deleted text: an editor's state has it, a viewer's doesn't, and both hash alike
-		_, err = s.liveReplace(a.ID, "# Title\n\nkeep this\n\nsecret words\n", "agent:Claude", "", nil, nil)
+		_, err = s.liveReplace(a.ID, "# Title\n\nkeep this\n\nsecret words\n", "agent:Claude", "agent:Claude", "", nil, nil)
 		must(t, err)
 		_, err = s.liveUpdate(p, a.ID, []UpdateOp{{Op: "delete", Find: "secret words"}})
 		must(t, err)
@@ -1219,7 +1219,7 @@ func TestLiveRound2(t *testing.T) {
 			d.mu.Lock()
 			rev := d.rev
 			d.mu.Unlock()
-			if _, err := s.liveReplace(a.ID, strings.Repeat(string(rune('a'+i)), 900)+"\n", "agent:Claude", "", nil, nil); err == nil {
+			if _, err := s.liveReplace(a.ID, strings.Repeat(string(rune('a'+i)), 900)+"\n", "agent:Claude", "agent:Claude", "", nil, nil); err == nil {
 				continue
 			}
 			after, _ := s.liveMarkdown(a.ID)
@@ -1306,7 +1306,7 @@ func TestLiveRound2(t *testing.T) {
 				dead = append(dead, ch.id)
 			}
 		}
-		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf(dead)}}, "agent:Claude")
+		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf(dead)}}, "agent:Claude", "agent:Claude")
 		d.mu.Unlock()
 		must(t, err)
 		if _, err := s.liveUpdate(p, c.ID, []UpdateOp{{Op: "format", Block: "0.0", Mark: "strong", Value: true}}); err != nil {
@@ -1431,7 +1431,7 @@ func TestLiveRound3(t *testing.T) {
 		must(t, err)
 		d, _ = s.liveDoc(b.ID)
 		d.mu.Lock()
-		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf([]lid{d.m.blocks()[1].id})}}, "agent:Claude")
+		_, err = s.serverOps(d, newOpWriter(), []LOp{{Op: "del", Spans: spansOf([]lid{d.m.blocks()[1].id})}}, "agent:Claude", "agent:Claude")
 		d.mu.Unlock()
 		must(t, err)
 		res, err := s.liveUpdate(p, b.ID, []UpdateOp{{Op: "delete", Find: " words"}})
@@ -1477,7 +1477,7 @@ func TestLiveReloadNotFixedPoint(t *testing.T) {
 		d, _ := s.liveDoc(a.ID)
 		d.mu.Lock()
 		w := newOpWriter()
-		_, err = s.serverOps(d, w, replaceAllOps(d.m, bs, w), "agent:Claude")
+		_, err = s.serverOps(d, w, replaceAllOps(d.m, bs, w), "agent:Claude", "agent:Claude")
 		if err == nil {
 			err = s.checkpoint(d, "")
 		}
@@ -2628,6 +2628,50 @@ func TestLiveUpdateReplaceKeeps(t *testing.T) {
 		}
 		if md, _ := s.liveMarkdown(a.ID); md != "# Doc\n\nIndeed the Walrus .\n" {
 			t.Fatalf("%q", md)
+		}
+	})
+}
+
+func TestLiveBlame(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		ann, err := st.upsertUser("dev|ann", "ann@example.com", "Ann")
+		must(t, err)
+		p := &Principal{User: u, Label: "agent:Claude"}
+		a, _, err := s.opCreate(p, kindLive, "Doc", "", "one\n\ntwo\n\nthree\n", nil)
+		must(t, err)
+		d, err := s.liveDoc(a.ID)
+		must(t, err)
+		bs := d.m.blocks()
+		one, three := bs[0].chars[2].id.String(), bs[2].id.String()
+		d.mu.Lock()
+		_, rj, err := s.commitAs(d, []pushOp{push("annsess", 1, `{"op":"ins","id":"annsess.0","after":"`+one+`","items":[{"t":" more"}]}`)}, "user:ann@example.com", "uid:"+ann.ID, false)
+		d.mu.Unlock()
+		must(t, err)
+		if len(rj) > 0 {
+			t.Fatal(rj)
+		}
+		if _, err := s.liveUpdate(p, a.ID, []UpdateOp{{Op: "replace", Find: "two", With: ptr("zwei")}, {Op: "delete", Block: three, Force: true}}); err != nil {
+			t.Fatal(err)
+		}
+		_, txt, err := s.liveRead(a.ID, liveReadArgs{Blame: true})
+		must(t, err)
+		for _, want := range []string{
+			`<w who="Claude for Owner" at="`, `">one</w><w who="Ann" at="`, `"> more</w></by>`,
+			`">zwei</w></by>`,
+		} {
+			if !strings.Contains(txt, want) {
+				t.Fatalf("blame lacks %q:\n%s", want, txt)
+			}
+		}
+		_, txt, err = s.liveRead(a.ID, liveReadArgs{SinceRev: ptr(0)})
+		must(t, err)
+		for _, want := range []string{
+			`<b id="0.0" h="`, `" by="Ann" at="`, `" by="Claude for Owner" at="`, `<gone id="` + three + `" by="Claude for Owner" at="`,
+		} {
+			if !strings.Contains(txt, want) {
+				t.Fatalf("since_rev lacks %q:\n%s", want, txt)
+			}
 		}
 	})
 }
