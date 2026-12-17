@@ -122,7 +122,7 @@ with sync_playwright() as p:
         owner.click("#notesList .note.on button.primary")
         check(wait_for(lambda: "yes, see Q2 " + name in friend.inner_text("#notesList")), name + ": the reply reaches the commenter live")
         # its author changes their words; the owner has no Edit on them
-        check(owner.locator("#notesList .note.on button", has_text="Edit").count() == 1, name + ": the owner can edit only their own reply")
+        check(wait_for(lambda: owner.locator("#notesList .note.on button", has_text="Edit").count() == 1), name + ": the owner can edit only their own reply")
         card = friend.locator("#notesList .note", has_text=q)
         card.locator("button", has_text="Edit").first.click()
         friend.fill("#notesList .c-edit textarea", q + " really")
