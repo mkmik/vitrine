@@ -70,6 +70,30 @@ body.shell { display: flex; flex-direction: column; overflow: hidden; }
 .gone { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .panel { position: fixed; top: 46px; right: 0; bottom: 0; width: min(380px, 100vw); background: var(--card); border-left: 1px solid var(--line); overflow-y: auto; z-index: 5; box-shadow: -8px 0 24px rgba(0,0,0,.08); }
 .panel-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+body.notes-on .stage { margin-right: min(380px, 100vw); }
+#notesBtn .count:not(:empty) { font-size: 11px; margin-left: 3px; }
+#notesBtn[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
+.notes-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; }
+.notes-hint { margin: 0 14px 8px; }
+.note { margin: 8px 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.note.on { border-color: #e8a400; box-shadow: 0 0 0 1px #e8a400; }
+.note.done { opacity: .7; }
+.note .head { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
+.note .pin { flex: none; min-width: 20px; height: 20px; border-radius: 10px; background: #e8a400; color: #000; font: 600 12px/20px system-ui, sans-serif; text-align: center; padding: 0 5px; box-sizing: border-box; }
+.note .head .quote { margin-bottom: 0; flex: 1; min-width: 0; }
+.note .quote { font-size: 13px; color: var(--muted); border-left: 3px solid #e8a400; padding-left: 8px; margin-bottom: 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.note .warn { font-size: 12px; color: var(--muted); font-style: italic; margin-bottom: 6px; }
+.note .c + .c { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.note .c-h { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.note .c-h b { font-weight: 600; }
+.note .c-h .acts { margin-left: auto; display: flex; gap: 10px; }
+.note .c-t { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 3px; font-size: 14px; }
+.note textarea, #notesDraft textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--fg); resize: vertical; margin-top: 8px; }
+.note .row-btns, #notesDraft .row-btns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.note .err, #notesDraft .err { color: var(--danger); font-size: 13px; }
+.notes-msg { color: var(--danger); }
+/* a phone: the panel covers the page; while picking, only its top stays, with the hint and Cancel */
+@media (max-width: 640px) { body.notes-on .stage { margin-right: 0; } body.picking #notes { bottom: auto; } body.picking #notesDraft, body.picking #notesList { display: none; } }
 .versions { list-style: none; margin: 0; padding: 0; }
 .versions li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .versions li > button.link { justify-self: start; }

@@ -434,8 +434,8 @@ func TestComments(t *testing.T) {
 				t.Fatalf("%s may not read comments: %d", who, code)
 			}
 		}
-		if code, _ := call("bob", "POST", "/api/artifacts/"+page.ID+"/comments", root); code != 403 {
-			t.Fatalf("comments on a page: %d", code)
+		if code, _ := call("bob", "POST", "/api/artifacts/"+page.ID+"/comments", root); code != 400 {
+			t.Fatalf("words, not an element, on a page: %d", code)
 		}
 		if code, _ := call("bob", "POST", base, map[string]any{"body": "x", "version": 1, "start": 0, "end": 3, "quote": "not there"}); code != 400 {
 			t.Fatalf("a quote not in the text: %d", code)

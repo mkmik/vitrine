@@ -126,7 +126,7 @@
     for (var i = 0; i < src.length; i++) {
       var s = src[i], d = dst[i];
       switch (s.tagName) {
-        case 'SCRIPT': d.remove(); break;
+        case 'SCRIPT': case 'VITRINE-MARKS': d.remove(); break; // the comment marks (pick.js) are not the page
         case 'INPUT':
           if (s.type === 'checkbox' || s.type === 'radio') d.toggleAttribute('checked', s.checked); else d.setAttribute('value', s.value);
           break;

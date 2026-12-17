@@ -32,7 +32,7 @@ flowchart LR
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
 | Import HTML / markdown files | ✅ | `vitrinectl import` |
 | Multi-file artifacts | ⬜ | |
-| Comments | 🟡 | documents (markdown and live) only: select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Not in MCP yet |
+| Comments | 🟡 | documents (markdown and live): select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Pages (html): pick an element, as in a browser's inspector; the thread's id goes into the page on that element, and `read` gives agents the open threads (see "Comments on pages" in `docs/comments.md`); no editing your own words there yet. Not in MCP for documents yet |
 | Version compaction | ⬜ | |
 
 ## Agents

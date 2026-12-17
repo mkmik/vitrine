@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -28,6 +29,10 @@ import (
 //
 // Both kinds of document have them: web/comments.js draws them, and the
 // shell carries them between it and this API.
+//
+// On an html page a thread is on an element: its id is in the page, in the
+// element's data-vitrine-comment (htmlanchor.go). The shell draws those
+// threads itself, in a side panel: the page's own scripts run in its frame.
 
 type Comment struct {
 	ID        string `json:"id"`
@@ -39,8 +44,9 @@ type Comment struct {
 	Quote     string `json:"quote,omitempty"` // the words it was written on, as the page showed them
 	Start     int    `json:"-"`               // Start..End: the bytes of Version's markdown they came from
 	End       int    `json:"-"`
-	A         string `json:"a,omitempty"` // on a live document (Version 0): the words' first and last character
-	B         string `json:"b,omitempty"`
+	A         string `json:"a,omitempty"`        // on a live document (Version 0): the words' first and last character; on a page: see pathRE
+	B         string `json:"b,omitempty"`        // on a page: the data-vitrine-key of the item it is on, which the page's script draws
+	At        *int   `json:"at,omitempty"`       // on an html page: the ordinal of its element in the version asked about
 	Resolved  int64  `json:"resolved,omitempty"` // when the thread was resolved; 0 = open
 	Edited    int64  `json:"edited,omitempty"`   // when the body was last changed; 0 = never
 	CreatedAt int64  `json:"created_at"`
@@ -119,11 +125,27 @@ func (s *Store) addComment(aid string, c *Comment) error {
 			return err
 		}
 	}
-	// ids sort in the order comments were made, even within a second
-	c.ID, c.CreatedAt = "c_"+strconv.FormatInt(time.Now().UnixNano(), 36)+randID(3), now()
+	if c.ID == "" {
+		c.ID = newCommentID()
+	}
+	c.CreatedAt = now()
 	_, err := s.db.Exec(`INSERT INTO comments(id, artifact_id, parent_id, author_id, body, version, quote, src_start, src_end, anchor_a, anchor_b, resolved_at, created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)`, c.ID, aid, c.Parent, c.AuthorID, c.Body, c.Version, c.Quote, c.Start, c.End, c.A, c.B, c.CreatedAt)
 	return err
+}
+
+// newCommentID: ids sort in the order comments were made, even within a
+// second. They are plain enough to go in an html attribute's value as they are.
+func newCommentID() string {
+	return "c_" + strconv.FormatInt(time.Now().UnixNano(), 36) + randID(3)
+}
+
+// onlyAnchors: did every version after from, up to to, only add a thread's
+// id to an element? Then the elements' ordinals in from are still right.
+func (s *Store) onlyAnchors(aid string, from, to int) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM versions WHERE artifact_id=? AND n>? AND n<=? AND note=?`, aid, from, to, anchorNote).Scan(&n)
+	return n == to-from, err
 }
 
 // resolveComment resolves a thread, or opens it again.
@@ -325,7 +347,7 @@ func (s *Server) commentTarget(w http.ResponseWriter, r *http.Request) (*Session
 	if a == nil {
 		return nil, nil, acc
 	}
-	if !isDoc(a.Kind) || !mayComment(acc) {
+	if !isDoc(a.Kind) && a.Kind != kindHTML || !mayComment(acc) {
 		writeJSON(w, 403, map[string]string{"error": "not_permitted"})
 		return nil, nil, acc
 	}
@@ -376,7 +398,7 @@ func (s *Server) apiComments(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	// a thread written on a later version is not about this one's text
+	// a thread written on a later version is not about this one
 	cs, later := []Comment{}, map[string]bool{}
 	for _, c := range all {
 		if c.Parent == "" && c.Version > n {
@@ -385,7 +407,20 @@ func (s *Server) apiComments(w http.ResponseWriter, r *http.Request) {
 			cs = append(cs, c)
 		}
 	}
-	if err := s.st.placeAll(a.ID, n, cs); err != nil {
+	if a.Kind == kindHTML {
+		els, err := s.st.pageAnchors(a.ID, n)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		for i := range cs {
+			if at, ok := els[cs[i].ID]; ok && cs[i].Parent == "" {
+				cs[i].At = &at
+			} else {
+				cs[i].Gone = cs[i].Parent == ""
+			}
+		}
+	} else if err := s.st.placeAll(a.ID, n, cs); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
@@ -405,8 +440,9 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		Start   int    `json:"start"`
 		End     int    `json:"end"`
 		Quote   string `json:"quote"`
-		A       string `json:"a"` // on a live document, in place of version, start, end and quote
+		A       string `json:"a"` // on a live document, in place of version, start, end and quote; on a page, see Comment.A
 		B       string `json:"b"`
+		At      *int   `json:"at"` // on an html page, in place of start and end: the element's ordinal in version
 	}
 	if err := readBody(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -420,7 +456,24 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 429, map[string]string{"error": "too many comments, wait a little"})
 		return
 	}
-	if c.Parent == "" && a.Kind == kindLive {
+	if c.Parent == "" && a.Kind == kindHTML {
+		if req.At == nil {
+			writeJSON(w, 400, map[string]string{"error": "pick an element of the page to comment on"})
+			return
+		}
+		if len(req.A) > 1000 || req.A != "" && !pathRE.MatchString(req.A) {
+			writeJSON(w, 400, map[string]string{"error": "bad element path"})
+			return
+		}
+		if len(req.B) > 200 || strings.ContainsFunc(req.B, unicode.IsControl) {
+			writeJSON(w, 400, map[string]string{"error": "bad data-vitrine-key: up to 200 bytes of text"})
+			return
+		}
+		c.A, c.B = req.A, req.B
+		if !s.anchorHTML(w, ss, a, c, req.Version, *req.At, req.Quote) {
+			return
+		}
+	} else if c.Parent == "" && a.Kind == kindLive {
 		// The editor sends the words' first and last character. They are the
 		// server's once the editor's edits are: it sends them after those.
 		la, ok := parseLID(req.A)
@@ -488,6 +541,201 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.commentsChanged(a.ID)
 	writeJSON(w, 200, map[string]any{"comment": c})
+}
+
+// Threads on pages, per page and per person: tokens a second, and at most;
+// a thread takes 1 + its page's MiB. About 180 small threads an hour, or 10
+// on a 16 MiB page.
+const anchorRate, anchorBurst = 0.05, 40.0
+
+// anchorHTML writes thread c's id into element at of an html page, as a new
+// version, for a thread written on version v; false after answering with an
+// error. The thread is then on the new version. at is the element's ordinal
+// in v: versions since that only added threads keep it right. Anything else
+// may have moved the element: the reader picks again.
+func (s *Server) anchorHTML(w http.ResponseWriter, ss *Session, a *Artifact, c *Comment, v, at int, quote string) bool {
+	quote = strings.TrimSpace(wsRE.ReplaceAllString(noNUL(quote), " "))
+	if r := []rune(quote); len(r) > maxQuote {
+		quote = string(r[:maxQuote]) + "…"
+	}
+	c.ID, c.Quote = newCommentID(), quote
+	// Each thread stores the whole page again: commenters may not fill the
+	// store with them, on one page or across many. Before the lock, so a
+	// refused one costs nobody a wait.
+	var size int
+	if err := s.st.db.QueryRow(`SELECT size FROM versions WHERE artifact_id=? AND n=?`, a.ID, a.Head).Scan(&size); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return false
+	}
+	cost := min(1+float64(size)/(1<<20), anchorBurst)
+	// the person's first: one out of tokens must not use up the page's for everyone
+	if !s.allowN("anchors:"+ss.User.ID, anchorRate, anchorBurst, cost) || !s.allowN("anchor:"+a.ID, anchorRate, anchorBurst, cost) {
+		writeJSON(w, 429, map[string]string{"error": "too many comments on pages, wait a little"})
+		return false
+	}
+	// ponytail: one lock for every page, and one replica; per page, and a
+	// retry on the version conflict across replicas, if that ever queues
+	s.anchorMu.Lock()
+	defer s.anchorMu.Unlock()
+	na, err := s.st.artifact(a.ID) // as it is now: threads may have gone in while this one waited
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "not_found"})
+		return false
+	}
+	*a = *na
+	for try := 0; ; try++ {
+		if v < 1 || v > a.Head || at < 0 {
+			writeJSON(w, 400, map[string]string{"error": "pick an element of the page to comment on"})
+			return false
+		}
+		if ok, err := s.st.onlyAnchors(a.ID, v, a.Head); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return false
+		} else if !ok {
+			writeJSON(w, 409, map[string]string{"error": "the page changed meanwhile; pick the element again"})
+			return false
+		}
+		src, err := s.st.versionHTML(a.ID, a.Head)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return false
+		}
+		html, err := anchorThread(src, at, c.ID)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return false
+		}
+		if len(html) > s.cfg.MaxVersionBytes { // else the agent's next edit would be refused, for this
+			writeJSON(w, 409, map[string]string{"error": "the page is as big as a page may be: it takes no more comments"})
+			return false
+		}
+		na, err := s.st.writeVersion(a.ID, a.Head, html, nil, nil, "user:"+ss.User.Email, anchorNote)
+		if err == errConflict && try < 5 { // an agent's write came first: see whether it moved anything
+			*a = *na
+			continue
+		}
+		if err == errConflict {
+			writeJSON(w, 409, map[string]string{"error": "the page is changing; pick the element again"})
+			return false
+		}
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return false
+		}
+		*a = *na
+		c.Version, c.At = na.Head, &at
+		s.hub.headChanged(na, true)
+		return true
+	}
+}
+
+// pageAnchors says which element of version n of page aid holds each thread
+// (threadElements). Versions never change, and a new thread has every viewer
+// ask at once: the last few are kept.
+// ponytail: emptied when full; an LRU if they ever miss
+func (s *Store) pageAnchors(aid string, n int) (map[string]int, error) {
+	k := aid + "/" + strconv.Itoa(n)
+	s.anchorsMu.Lock()
+	m, ok := s.anchors[k]
+	s.anchorsMu.Unlock()
+	if ok {
+		return m, nil
+	}
+	src, err := s.versionHTML(aid, n)
+	if err != nil {
+		return nil, err
+	}
+	m = threadElements(src)
+	s.anchorsMu.Lock()
+	defer s.anchorsMu.Unlock()
+	if s.anchors == nil || len(s.anchors) >= 64 {
+		s.anchors = map[string]map[string]int{}
+	}
+	s.anchors[k] = m
+	return m, nil
+}
+
+// warnDropped tells the agent that wrote the head of page a which open
+// threads it took off the page, if any: they show as gone from then on.
+func (s *Server) warnDropped(a *Artifact, out map[string]any) {
+	if a.Kind != kindHTML || a.Head < 2 {
+		return
+	}
+	cs, err := s.st.comments(a.ID)
+	if err != nil || !slices.ContainsFunc(cs, func(c Comment) bool { return c.Parent == "" && c.Resolved == 0 }) {
+		return
+	}
+	was, err := s.st.pageAnchors(a.ID, a.Head-1)
+	if err != nil {
+		return
+	}
+	now, err := s.st.pageAnchors(a.ID, a.Head)
+	if err != nil {
+		return
+	}
+	var gone []string
+	for _, c := range cs {
+		_, before := was[c.ID]
+		_, after := now[c.ID]
+		if c.Parent == "" && c.Resolved == 0 && before && !after {
+			gone = append(gone, c.ID)
+		}
+	}
+	if len(gone) > 0 {
+		out["warning"] = "This version took open comment threads off the page: " + strings.Join(gone, ", ") +
+			". People now see them as no longer in the page. If the content they are about is still there, put each id back in the data-vitrine-comment attribute of the element that shows it (edit, with the new version as base_version)."
+	}
+}
+
+// pageThread is an open thread on an html page, as an agent reads it.
+type pageThread struct {
+	ID       string        `json:"id"` // in the data-vitrine-comment of the element it is on
+	Element  string        `json:"element"`
+	Key      string        `json:"key,omitempty"`    // it is on the item the page's script draws with this data-vitrine-key
+	Inside   string        `json:"inside,omitempty"` // it is on an element the page's script made in that one: this CSS selector from it
+	Comments []pageComment `json:"comments"`
+}
+
+type pageComment struct {
+	Author string `json:"author"`
+	Body   string `json:"body"`
+	At     int64  `json:"created_at"`
+}
+
+// pageThreads lists the open threads on the elements of version n of page
+// aid, in the order they are in the page.
+func (s *Server) pageThreads(aid string, n int) ([]pageThread, error) {
+	cs, err := s.st.comments(aid)
+	if err != nil {
+		return nil, err
+	}
+	els, err := s.st.pageAnchors(aid, n)
+	if err != nil {
+		return nil, err
+	}
+	by := map[string]*pageThread{}
+	var roots []Comment
+	for _, c := range cs {
+		if _, ok := els[c.ID]; ok && c.Parent == "" && c.Resolved == 0 {
+			by[c.ID] = &pageThread{ID: c.ID, Element: c.Quote, Key: c.B, Inside: c.A}
+			roots = append(roots, c)
+		}
+	}
+	for _, c := range cs {
+		id := c.Parent
+		if id == "" {
+			id = c.ID
+		}
+		if t := by[id]; t != nil {
+			t.Comments = append(t.Comments, pageComment{c.Author, c.Body, c.CreatedAt})
+		}
+	}
+	slices.SortStableFunc(roots, func(a, b Comment) int { return els[a.ID] - els[b.ID] })
+	out := []pageThread{}
+	for _, c := range roots {
+		out = append(out, *by[c.ID])
+	}
+	return out, nil
 }
 
 // commentBody is a comment's words as sent, trimmed; "" after answering 400 when there are none or too many.

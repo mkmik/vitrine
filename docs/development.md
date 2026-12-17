@@ -8,6 +8,7 @@
 | `access.go` | sharing levels, capability declarations, db access rules (`{self}`, `data/users/<id>`) |
 | `docdb.go` | the `db` document store: paths, queries, set/update/delete, ifVersion, leases |
 | `comments.go` | comments on documents: store, API, and placing a thread on a version's page |
+| `htmlanchor.go` | comments on a page's elements: each element's ordinal in the frame, a thread's id written into its element, and where each thread is in a version; see `docs/comments.md` |
 | `anchor.go` | how one version's markdown became the next (a delta, worked out once and kept), and carrying a thread's span through it; see `docs/comments.md` |
 | `doctext.go` | a document page's text as the page reads it, and the markdown each character came from |
 | `hub.go` | WebSocket hub: head changes, db snapshots, rooms/presence |
@@ -27,6 +28,7 @@
 | `guide.go` | the `guide` tool's docs for agents |
 | `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
 | `web/runtime.js` | injected into every artifact: `window.claude.use()` talking to the shell over postMessage |
+| `web/pick.js` | injected into every page's frame: picking an element to comment on, and marking those with threads |
 | `web/static/shell.js` | viewer chrome, live reload, history, share, and the bridge to the WebSocket |
 | `web/live.js`, `web/live.css` | the live document editor (ProseMirror) and its sync with the server, through the shell |
 | `web/live_model.js` | `live_model.go` in JavaScript; `testdata/live_model_check.js` checks they agree |

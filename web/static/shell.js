@@ -42,7 +42,7 @@
   // JSON (cut short on the way, say), rejects with the best message there is
   function readJSON(r) {
     return r.json().then(function (j) {
-      if (!r.ok) throw new Error((j && j.error && (j.error.message || j.error)) || r.statusText);
+      if (!r.ok) { var e = new Error((j && j.error && (j.error.message || j.error)) || r.statusText); e.status = r.status; throw e; }
       return j;
     }, function () { throw new Error(r.ok ? 'the server sent an unreadable reply' : r.statusText || 'HTTP ' + r.status); });
   }
@@ -70,6 +70,7 @@
     else if (state.shown !== state.head) label += ' of ' + state.head;
     $('ver').textContent = label;
     $('historyBtn').hidden = lv < LV.edit;
+    $('notesBtn').hidden = !pageNotes();
     $('shareBtn').hidden = lv < LV.owner;
     $('copyBtn').hidden = lv >= LV.owner;
     $('autoWrap').hidden = !state.follow || A.kind === 'live';
@@ -101,6 +102,7 @@
     state.shown = n;
     state.pendingHead = 0;
     docReady = docBusy = false;
+    if (A.kind === 'html') { PN.frameV = n; pageLeft(); loadPageNotes(); } // the viewer asks, once: the page could post 'ready' in a loop
     // a refresh reopens where the reader was: documents at the same heading, pages at the same offset
     var at = '';
     if (mdPos && mdPos.y > 0) {
@@ -317,6 +319,7 @@
   // history panel
   function openHistory() {
     $('history').hidden = false;
+    if (PN.on) openNotes(false);
     var ol = $('versions'); ol.textContent = 'Loading…';
     api('GET', '/api/artifacts/' + A.id + '/history').then(function (j) {
       ol.textContent = '';
@@ -494,6 +497,7 @@
           break;
         case 'head':
           if (m.head > state.head) state.updated = Date.now() / 1000;
+          if (m.anchor && takeAnchor(m.head)) break;
           state.title = m.title; state.caps = m.caps || state.caps; state.capabilities = m.capabilities || state.capabilities;
           onHead(m.head);
           break;
@@ -681,6 +685,7 @@
     if (m && m.__vitrine_hash === 1) { onHash(m.hash); return; }
     if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown' || A.kind === 'live') onDoc(m); return; }
     if (m && m.__vitrine_l === 1) { if (A.kind === 'live') onLive(m); return; }
+    if (m && m.__vitrine_pick === 1) { if (A.kind === 'html') onPick(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
     if (m.t === 'hello') {
       if (state.nonce === m.nonce) { if (helloInfoSent) answerHello(); return; }
@@ -802,6 +807,7 @@
   function mayComment() { return (A.kind === 'markdown' || liveNow()) && !!boot.user && (LV[state.level] || 0) >= LV.interact && !state.pinned; }
   function toDoc(m) { m.__vitrine_c = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
   function loadNotes() {
+    if (A.kind === 'html') return loadPageNotes();
     if (!mayComment() || !docReady) return;
     var n = state.shown, my = ++notesSeq, live = liveNow(); // only the latest answer counts
     api('GET', '/api/artifacts/' + A.id + '/comments' + (live ? '' : '?v=' + n)).then(function (j) {
@@ -828,6 +834,299 @@
     else if (m.t === 'delete') p = api('DELETE', one);
     else return;
     p.then(function (j) { toDoc({ t: 'done', ref: m.ref, comment: j.comment }); }, function (e) { toDoc({ t: 'done', ref: m.ref, error: e.message }); });
+  }
+
+  // ---------------- comments (pages) ----------------
+  // On an html page a thread is on an element, and its id is in the page
+  // (htmlanchor.go). The page's own scripts run in the frame, so the threads
+  // are drawn here, in a panel; the frame (web/pick.js) only picks an element
+  // and marks those with threads. What it posts is a hint: the person writes
+  // the comment here, and the server checks the element. Nothing it posts
+  // costs a request: the page could post it in a loop.
+  // PN.on: the panel is open; list: the threads placed on version listV;
+  // draft: {v, at, a, k, quote} of the element picked (a: the way to it from
+  // the element at, for one the page's script made; k: the item it is, named by the script); text: the words typed for it,
+  // kept across a new pick; replies: words typed per thread; box: the open
+  // thread's reply box, kept across lists (a reply being sent stays so);
+  // msg: a note for the reader about picking; loadErr: why the list could not
+  // be loaded; frameV: the version the frame was asked for (load): its
+  // ordinals are that version's; none: the frame's page has no ordinals;
+  // edit: {id, text, node} of one's own comment being changed; moved: the threads
+  // whose element shows other words now, as the frame says (a hint, as all it says).
+  var PN = { on: false, list: [], listV: 0, seq: 0, active: '', draft: null, text: '', picking: false, wantPick: false, done: false, replies: {}, box: null,
+    msg: '', loadErr: '', stale: false, frameV: 0, none: false, edit: null, moved: {} };
+  // takeAnchor: version h only added a thread's id to an element (htmlanchor.go).
+  // On the version before, the frame shows that page already: it is shown as h.
+  function takeAnchor(h) {
+    if (A.kind !== 'html' || !state.follow || state.shown !== state.head || h !== state.head + 1) return false;
+    if (PN.listV === state.shown) PN.listV = h; // its elements' ordinals are the same: the marks stay until the new list
+    state.head = state.shown = h; render(); loadNotes();
+    return true;
+  }
+  var pdown = false; // a pointer is down in this page: what it pressed must stay until the click
+  document.addEventListener('pointerdown', function () { pdown = true; }, true);
+  document.addEventListener('pointerup', function () { pdown = false; }, true);
+  document.addEventListener('pointercancel', function () { pdown = false; }, true);
+  function pageNotes() { return A.kind === 'html' && !!boot.user && (LV[state.level] || 0) >= LV.interact && !state.pinned && state.follow; }
+  function toPick(m) { m.__vitrine_pick = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
+  function loadPageNotes() {
+    if (!pageNotes()) return;
+    var n = state.shown, my = ++PN.seq;
+    api('GET', '/api/artifacts/' + A.id + '/comments?v=' + n).then(function (j) {
+      if (my !== PN.seq || n !== state.shown) return;
+      PN.list = j.comments || []; PN.listV = n; PN.loadErr = '';
+      // a thread gone meanwhile (resolved, deleted) is not open any more: a reply to it holds nothing back
+      if (PN.active && !shownThreads().some(function (t) { return t.root.id === PN.active; })) PN.active = '';
+      if (PN.edit && !PN.list.some(function (c) { return c.id === PN.edit.id; })) PN.edit = null;
+      renderNotes(); setBusy(notesBusy());
+    }, function (e) {
+      if (my !== PN.seq) return;
+      PN.loadErr = 'The comments could not be loaded: ' + e.message; renderNotes();
+    });
+  }
+  // a new page goes into the frame (load): what was picked on the old one is not on it
+  function pageLeft() {
+    if (PN.picking) { PN.picking = false; PN.wantPick = true; }
+    if (PN.draft) { PN.draft = null; PN.msg = 'The page changed: pick the element again.'; }
+    if (PN.on || PN.list.length) renderNotes();
+  }
+  // busy: a new version waits while someone picks or writes in the open panel (their element is in the page shown)
+  function setBusy(b) {
+    docBusy = b;
+    if (!b && state.pendingHead && (auto || phone.matches)) load(state.pendingHead);
+  }
+  function notesBusy() { return PN.on && (PN.picking || !!PN.draft || !!(PN.active && (PN.replies[PN.active] || '').trim())); }
+  // n: the thread's number, on its card and its mark: in the order threads were
+  // started (the list's order), resolved ones counted, so numbers don't shift
+  function threads() {
+    var by = {}, out = [];
+    PN.list.forEach(function (c) { if (!c.parent) { by[c.id] = { root: c, replies: [], n: out.length + 1 }; out.push(by[c.id]); } });
+    PN.list.forEach(function (c) { if (c.parent && by[c.parent]) by[c.parent].replies.push(c); });
+    return out;
+  }
+  function shownThreads() { return threads().filter(function (t) { return PN.done || !t.root.resolved; }); }
+  function sendMarks() {
+    var at = {}, marks = [];
+    if (PN.on && PN.listV === state.shown) shownThreads().forEach(function (t) {
+      if (t.root.at == null) return;
+      var k = JSON.stringify([t.root.at, t.root.a || '', t.root.b || '']), m = at[k];
+      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', k: t.root.b || '', q: t.root.quote || '', id: t.root.id, ids: [], n: '', on: false }; marks.push(m); }
+      m.ids.push(t.root.id);
+      m.n += (m.n ? ',' : '') + t.n; // threads on one element: one mark, their numbers
+      if (t.root.id === PN.active) { m.id = t.root.id; m.on = true; }
+    });
+    var key = JSON.stringify(marks);
+    if (key !== PN.marks) { PN.marks = key; toPick({ t: 'marks', marks: marks }); }
+  }
+  function openNotes(on) {
+    PN.on = on;
+    $('notes').hidden = !on;
+    if (on) $('history').hidden = true;
+    document.body.classList.toggle('notes-on', on);
+    $('notesBtn').setAttribute('aria-pressed', String(on));
+    if (!on) pickMode(false);
+    else if (PN.wantPick && !PN.picking && pageNotes()) return pickMode(true); // asked for before the page came
+    renderNotes();
+    setBusy(notesBusy());
+  }
+  function pickMode(on) {
+    // the element must be in the latest page: a newer one waiting comes first, and picking starts on it (onPick, ready)
+    if (on && state.head > state.shown) { PN.wantPick = true; return load(state.head); }
+    PN.picking = on; PN.wantPick = false;
+    toPick({ t: 'pick', on: on });
+    if (!on) PN.msg = ''; // a note about picking again stays while picking
+    setBusy(notesBusy());
+    if (PN.on) renderNotes(); else drawPick();
+  }
+  // picking, or about to once the newer page is in
+  function drawPick() {
+    var on = PN.picking || PN.wantPick;
+    $('pickHint').hidden = !on;
+    $('pickBtn').textContent = on ? 'Cancel' : 'Comment on an element';
+    document.body.classList.toggle('picking', on);
+  }
+  function onPick(m) {
+    // the page the frame was asked for is in (the old one, still there while a new one loads, says
+    // its own version): its marks, and picking if it was asked for (the old page may have had the message).
+    // The page can post this too: it costs no request (load asks for the threads)
+    if (m.t === 'ready' && m.v === PN.frameV) {
+      PN.marks = null; PN.moved = {}; sendMarks();
+      PN.none = m.n === 0; // too big or too deep: the server gave it no ordinals (htmlanchor.go)
+      if (PN.none && (PN.wantPick || PN.picking)) pickMode(false);
+      else if ((PN.wantPick || PN.picking) && PN.on && pageNotes()) pickMode(true);
+      if (PN.on) renderNotes();
+      return;
+    }
+    if (!pageNotes()) return;
+    if (m.t === 'cancel') return pickMode(false);
+    if (m.t === 'moved' && Array.isArray(m.ids)) {
+      var mv = {};
+      m.ids.forEach(function (id) { if (typeof id === 'string' && PN.list.some(function (c) { return c.id === id; })) mv[id] = true; });
+      if (JSON.stringify(mv) !== JSON.stringify(PN.moved)) { PN.moved = mv; renderNotes(); }
+      return;
+    }
+    // an element of the page the frame was asked for: its ordinals are that version's
+    if (m.t === 'picked' && PN.picking && m.v === PN.frameV && typeof m.at === 'number' && m.at >= 0 && m.at % 1 === 0) {
+      var str = function (x, n) { return typeof x === 'string' ? x.slice(0, n) : ''; };
+      PN.draft = { v: PN.frameV, at: m.at, a: str(m.a, 1000), k: str(m.k, 200), quote: str(m.quote, 1000) };
+      pickMode(false);
+      var ta = $('notesDraft').querySelector('textarea');
+      if (ta) ta.focus();
+      return;
+    }
+    // a badge: they are there only while the panel is open
+    if (m.t === 'open' && PN.on && typeof m.id === 'string' && PN.list.some(function (c) { return c.id === m.id; })) {
+      PN.active = m.id;
+      renderNotes(); setBusy(notesBusy());
+      var card = $('notesList').querySelector('[data-id="' + CSS.escape(m.id) + '"]');
+      if (card) card.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  function clipQuote(s) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 300 ? s.slice(0, 300) + '…' : s; }
+  // composer: a textarea with Cancel and a button; submit(body) returns a promise
+  function composer(hint, label, text, onText, submit, cancel) {
+    var ta = el('textarea', { rows: '2', placeholder: hint, 'aria-label': hint }), err = el('div', { class: 'err' });
+    ta.value = text || '';
+    var ok = el('button', { class: 'primary small', type: 'button', text: label });
+    function go() {
+      var v = ta.value.trim();
+      if (!v || ok.disabled) return;
+      ok.disabled = true; err.textContent = '';
+      submit(v).then(function () { ok.disabled = false; }, function (e) { ok.disabled = false; err.textContent = e.message; });
+    }
+    ok.addEventListener('click', function (e) { e.stopPropagation(); go(); });
+    ta.addEventListener('click', function (e) { e.stopPropagation(); });
+    ta.addEventListener('input', function () { onText(ta.value); });
+    ta.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); }
+      else if (e.key === 'Escape' && cancel) { e.stopPropagation(); cancel(); }
+    });
+    return el('div', {}, [ta, err, el('div', { class: 'row-btns' }, [cancel ? el('button', { class: 'small', type: 'button', text: 'Cancel', onclick: function (e) { e.stopPropagation(); cancel(); } }) : null, ok])]);
+  }
+  // a reply being typed holds the list back; once it is left, the list comes again (after the press that left it)
+  function renderLater() {
+    if (!PN.stale) return;
+    if (pdown) return setTimeout(renderLater, 100);
+    PN.stale = false; renderNotes();
+  }
+  // leave the list's textarea, which holds the list back (renderNotes)
+  function leaveList() { var a = document.activeElement; if (a && $('notesList').contains(a)) a.blur(); }
+  function renderNotes() {
+    var ts = threads(), open = ts.filter(function (t) { return !t.root.resolved; }).length, done = ts.length - open;
+    $('notesCount').textContent = open ? String(open) : '';
+    $('notesBtn').hidden = !pageNotes();
+    sendMarks();
+    if (!PN.on) return;
+    $('pickBtn').hidden = !pageNotes() || PN.none;
+    $('notesDoneWrap').hidden = !done;
+    $('notesDone').checked = PN.done;
+    var msg = [PN.loadErr, PN.none ? 'Comments on elements are not available on this page: it is too big or too deeply nested.' : PN.msg].filter(Boolean).join(' ');
+    $('notesMsg').textContent = msg;
+    $('notesMsg').hidden = !msg;
+    drawPick();
+    // the draft: what was picked, and the comment on it (made again for each pick)
+    var dr = $('notesDraft');
+    if (!PN.draft) { dr.textContent = ''; dr.draft = null; }
+    else if (dr.draft !== PN.draft) {
+      var d = dr.draft = PN.draft;
+      dr.textContent = '';
+      dr.appendChild(el('div', { class: 'note on' }, [el('div', { class: 'quote', text: clipQuote(d.quote) }),
+        composer('Add a comment…', 'Comment', PN.text, function (v) { PN.text = v; setBusy(notesBusy()); }, function (body) {
+          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, a: d.a, b: d.k, quote: d.quote }).then(function (j) {
+            if (PN.draft !== d) return;
+            PN.draft = null; PN.text = ''; PN.active = j.comment.id;
+            // its version, before the socket says so (or if it is down): the list then has it
+            if (!takeAnchor(j.comment.version)) loadNotes();
+            setBusy(notesBusy()); renderNotes();
+          }, function (e) {
+            // the page changed under it: the new one comes, to pick the element again there (the words stay)
+            if (e.status === 409 && PN.draft === d && state.head > state.shown) { PN.wantPick = PN.on; load(state.head); }
+            throw e;
+          });
+        }, function () { PN.draft = null; PN.text = ''; setBusy(notesBusy()); renderNotes(); })]));
+    }
+    var list = $('notesList');
+    if (list.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') {
+      if (!PN.stale) { PN.stale = true; document.activeElement.addEventListener('blur', function () { setTimeout(renderLater, 0); }, { once: true }); }
+      return;
+    }
+    PN.stale = false;
+    var fa = document.activeElement, focused = fa && fa.parentNode === list ? fa.getAttribute('data-id') : ''; // a card the keyboard is on stays so
+    list.textContent = '';
+    var mod = LV[state.level] >= LV.edit, me = boot.user ? boot.user.id : '';
+    var shown = shownThreads();
+    if (!shown.length && !PN.draft) list.appendChild(el('p', { class: 'muted small notes-hint', text: 'No comments yet. Pick an element of the page to comment on it.' }));
+    shown.forEach(function (t) {
+      var r = t.root, on = r.id === PN.active;
+      var card = el('div', { class: 'note' + (on ? ' on' : '') + (r.resolved ? ' done' : ''), 'data-id': r.id, tabindex: '0', role: 'button', 'aria-expanded': String(on) });
+      card.addEventListener('keydown', function (e) { // a thread opens from the keyboard too
+        if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); }
+      });
+      card.addEventListener('click', function () {
+        PN.active = on ? '' : r.id;
+        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
+        renderNotes(); setBusy(notesBusy());
+      });
+      card.appendChild(el('div', { class: 'head' }, [el('span', { class: 'pin', text: String(t.n), title: 'Its number on the page' }), el('div', { class: 'quote', text: clipQuote(r.quote) })]));
+      if (r.resolved) card.appendChild(el('div', { class: 'warn', text: 'Resolved' }));
+      if (r.gone) card.appendChild(el('div', { class: 'warn', text: 'The element it was on is no longer in the page.' }));
+      else if (PN.moved[r.id]) card.appendChild(el('div', { class: 'warn', text: 'It may have moved: the page draws something else where it was, so it is shown on the element around it.' }));
+      [r].concat(t.replies).forEach(function (c) {
+        var acts = el('span', { class: 'acts' });
+        var act = function (label, fn) { acts.appendChild(el('button', { class: 'link small', type: 'button', text: label, onclick: function (e) { e.stopPropagation(); fn(); } })); };
+        var one = '/api/artifacts/' + A.id + '/comments/' + encodeURIComponent(c.id);
+        var after = function (p) { p.then(loadNotes, function (e) { alert(e.message); }); };
+        if (c === r && (c.author_id === me || mod)) act(c.resolved ? 'Reopen' : 'Resolve', function () { after(api('POST', one, { resolved: !c.resolved })); });
+        if (c.author_id === me) act('Edit', function () {
+          PN.edit = { id: c.id, text: c.body }; renderNotes();
+          var ta = $('notesList').querySelector('.c-edit textarea');
+          if (ta) ta.focus();
+        });
+        if (c.author_id === me || mod) act('Delete', function () { if (confirm(c === r ? 'Delete this thread?' : 'Delete this comment?')) after(api('DELETE', one)); });
+        card.appendChild(el('div', { class: 'c' }, [
+          el('div', { class: 'c-h' }, [el('b', { text: c.author }), el('span', { class: 'muted small', text: fmtTime(c.created_at) + (c.edited ? ' (edited)' : '') }), acts]),
+          PN.edit && PN.edit.id === c.id ? PN.edit.node || (PN.edit.node = editor(c, one)) : el('div', { class: 'c-t', text: c.body })
+        ]));
+      });
+      // the reply box: the same one each time the open card is made again, so a reply being sent stays sent once
+      if (on && !(PN.box && PN.box.id === r.id)) PN.box = { id: r.id, node: composer('Reply…', 'Reply', PN.replies[r.id], function (v) {
+        if (v) PN.replies[r.id] = v; else delete PN.replies[r.id];
+        setBusy(notesBusy());
+      }, function (body) {
+        return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, parent: r.id }).then(function () {
+          delete PN.replies[r.id]; setBusy(notesBusy());
+          leaveList(); // not what the person went on to
+          if (PN.box && PN.box.id === r.id) PN.box = null;
+          loadNotes();
+        });
+      }, null) };
+      if (on) card.appendChild(PN.box.node);
+      list.appendChild(card);
+      if (r.id === focused) card.focus({ preventScroll: true });
+    });
+  }
+  // changing one's own comment: its words become a box, kept across lists like the reply box
+  function editor(c, one) {
+    var e = PN.edit, stop = function () { if (PN.edit === e) PN.edit = null; leaveList(); renderNotes(); };
+    var box = composer('Edit the comment…', 'Save', e.text, function (v) { e.text = v; }, function (body) {
+      return api('POST', one, { body: body }).then(function () { stop(); loadNotes(); });
+    }, stop);
+    box.className = 'c-edit';
+    return box;
+  }
+  if (A.kind === 'html') {
+    $('notesBtn').addEventListener('click', function () { openNotes(!PN.on); if (PN.on) loadNotes(); });
+    document.querySelector('#notes [data-close]').addEventListener('click', function () { openNotes(false); });
+    $('pickBtn').addEventListener('click', function () { pickMode(!PN.picking && !PN.wantPick); });
+    $('notesDone').addEventListener('change', function (e) { PN.done = e.target.checked; renderNotes(); });
+    document.addEventListener('keydown', function (e) {
+      if (!PN.picking) return;
+      if (e.key === 'Escape') pickMode(false);
+      // the element around the one outlined, as in the frame (pick.js), where the keys go once it has the focus
+      else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName)) {
+        e.preventDefault(); toPick({ t: 'climb', d: e.key === 'ArrowUp' ? 1 : -1 });
+      }
+    });
   }
 
   var consentKey = 'vitrine.consent.' + A.id, consent = null, consentWait = null;
