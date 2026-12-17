@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -43,8 +44,8 @@ type Comment struct {
 	Quote     string `json:"quote,omitempty"` // the words it was written on, as the page showed them
 	Start     int    `json:"-"`               // Start..End: the bytes of Version's markdown they came from
 	End       int    `json:"-"`
-	A         string `json:"a,omitempty"` // on a live document (Version 0): the words' first and last character; on a page: see pathRE
-	B         string `json:"b,omitempty"`
+	A         string `json:"a,omitempty"`        // on a live document (Version 0): the words' first and last character; on a page: see pathRE
+	B         string `json:"b,omitempty"`        // on a page: the data-vitrine-key of the item it is on, which the page's script draws
 	At        *int   `json:"at,omitempty"`       // on an html page: the ordinal of its element in the version asked about
 	Resolved  int64  `json:"resolved,omitempty"` // when the thread was resolved; 0 = open
 	Edited    int64  `json:"edited,omitempty"`   // when the body was last changed; 0 = never
@@ -464,7 +465,11 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "bad element path"})
 			return
 		}
-		c.A = req.A
+		if len(req.B) > 200 || strings.ContainsFunc(req.B, unicode.IsControl) {
+			writeJSON(w, 400, map[string]string{"error": "bad data-vitrine-key: up to 200 bytes of text"})
+			return
+		}
+		c.A, c.B = req.A, req.B
 		if !s.anchorHTML(w, ss, a, c, req.Version, *req.At, req.Quote) {
 			return
 		}
@@ -686,6 +691,7 @@ func (s *Server) warnDropped(a *Artifact, out map[string]any) {
 type pageThread struct {
 	ID       string        `json:"id"` // in the data-vitrine-comment of the element it is on
 	Element  string        `json:"element"`
+	Key      string        `json:"key,omitempty"`    // it is on the item the page's script draws with this data-vitrine-key
 	Inside   string        `json:"inside,omitempty"` // it is on an element the page's script made in that one: this CSS selector from it
 	Comments []pageComment `json:"comments"`
 }
@@ -711,7 +717,7 @@ func (s *Server) pageThreads(aid string, n int) ([]pageThread, error) {
 	var roots []Comment
 	for _, c := range cs {
 		if _, ok := els[c.ID]; ok && c.Parent == "" && c.Resolved == 0 {
-			by[c.ID] = &pageThread{ID: c.ID, Element: c.Quote, Inside: c.A}
+			by[c.ID] = &pageThread{ID: c.ID, Element: c.Quote, Key: c.B, Inside: c.A}
 			roots = append(roots, c)
 		}
 	}

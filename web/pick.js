@@ -4,7 +4,9 @@
    draws them in its panel; this only says which element, by the ordinal the
    server gave each one in the page's source (data-vitrine-at, htmlanchor.go),
    and for an element the page's script made, the way to it from the nearest
-   one with an ordinal (a CSS selector).
+   one with an ordinal (a CSS selector). A script can name what it draws for
+   one item (data-vitrine-key): picking takes the item, all its pieces, and
+   its thread follows the name however the script draws it next time.
    The page's own scripts run here too and can post the same messages: the
    viewer takes them as hints, and the person still writes the comment there. */
 (function () {
@@ -14,7 +16,7 @@
   // the version this page is (/c/<id>/<n>), read before the page's scripts run: the viewer
   // takes ordinals only from the page it asked for, not the one still there while it loads
   var V = +location.pathname.split('/')[3] || 0;
-  var AT = 'data-vitrine-at', layer = null, box = null, picking = false, marks = [], tick = 0;
+  var AT = 'data-vitrine-at', KEY = 'data-vitrine-key', layer = null, box = null, picking = false, marks = [], tick = 0;
   function send(m) { m.__vitrine_pick = 1; try { P.postMessage(m, '*'); } catch (e) { } }
   // the overlay: its own element names, so the page's styles for div don't reach it;
   // all:initial would let it take the pointer, so each part says it doesn't
@@ -48,19 +50,52 @@
     }
     return null;
   }
-  // the element a thread is on: the one with the ordinal when the page's script has not made the rest (yet)
+  // the pieces of the item named k: the outermost elements with that name
+  function keyed(k) {
+    var all = [].filter.call(D.querySelectorAll('[' + KEY + ']'), function (e) { return e.getAttribute(KEY) === k; });
+    return all.filter(function (e) { return !all.some(function (o) { return o !== e && o.contains(e); }); });
+  }
+  // the elements a thread is on (m: k, at, a, q), and ok: they are what it was
+  // written on. Its item if the page has it; else the element its way leads to,
+  // if that shows the same words; else the element with the ordinal: the
+  // script drew something else there this time (or has not yet).
   function find(m) {
+    var ks = m.k ? keyed(m.k) : [];
+    if (ks.length) return { els: ks, ok: true };
     var t = only(m.at), x = null;
-    if (t && m.a) try { x = t.querySelector(':scope > ' + m.a); } catch (e) { }
-    return x || t;
+    if (!t) return null;
+    if (!m.a && !m.k) return { els: [t], ok: true };
+    if (m.a) try { x = t.querySelector(':scope > ' + m.a); } catch (e) { }
+    return x && same(words(x), m.q) ? { els: [x], ok: true } : { els: [t], ok: false };
+  }
+  // the server keeps 300 characters of the words, and an ellipsis
+  function same(w, q) {
+    q = String(q || '');
+    return q.slice(-1) === '…' ? w.indexOf(q.slice(0, -1)) === 0 : w === q;
   }
   // like a browser's inspector: the element under the pointer (hov), or the
-  // one up steps around it (the arrow keys)
+  // one up steps around it (the arrow keys). Over an item it starts there.
   var hov = null, up = 0;
   function under(e) { var t = e.target; return t && t.nodeType === 1 && !(layer && layer.contains(t)) ? t : null; }
   function cur() {
     for (var t = hov, i = 0; t && i < up && t.parentElement; i++) t = t.parentElement;
     return t && t.isConnected && anchor(t) ? t : null;
+  }
+  // what picking t takes: the item it names, all its pieces, or t alone
+  function unit(t) {
+    var k = t.getAttribute(KEY);
+    return k ? { els: keyed(k), k: k, label: k } : { els: [t], k: '', label: name(t) };
+  }
+  // the box around the shown ones of els
+  function around(els) {
+    var r = null;
+    els.forEach(function (e) {
+      var b = e.getBoundingClientRect();
+      if (!(b.width || b.height) || e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+      r = r ? { left: Math.min(r.left, b.left), top: Math.min(r.top, b.top), right: Math.max(r.right, b.right), bottom: Math.max(r.bottom, b.bottom) } : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+    });
+    if (r) { r.width = r.right - r.left; r.height = r.bottom - r.top; }
+    return r;
   }
   // as an inspector names it: tag#id or tag.class
   function name(t) {
@@ -69,33 +104,38 @@
   }
   function place(el, r) { el.style.left = r.left + 'px'; el.style.top = r.top + 'px'; el.style.width = r.width + 'px'; el.style.height = r.height + 'px'; }
   function show() {
-    var t = picking && cur();
-    if (!t) { if (box) box.style.display = 'none'; return; }
+    var t = picking && cur(), u = t && unit(t), r = u && around(u.els);
+    if (!r) { if (box) box.style.display = 'none'; return; }
     ensure();
-    var r = t.getBoundingClientRect();
     place(box, r);
     box.style.display = 'block';
-    box.firstChild.textContent = name(t);
+    box.firstChild.textContent = u.label;
     box.firstChild.style.bottom = r.top < 22 ? 'auto' : '100%'; box.firstChild.style.top = r.top < 22 ? '100%' : 'auto';
   }
   function hover(e) {
     var t = picking && under(e);
     if (!t) return;
-    if (t !== hov) { hov = t; up = 0; }
+    if (t !== hov) over(t);
     show();
+  }
+  function over(t) {
+    hov = t; up = 0;
+    for (var k = t && t.closest('[' + KEY + ']'), x = t; k && x !== k; x = x.parentElement) up++;
   }
   // the element around the one outlined, or back toward the one under the pointer
   function climb(d) {
     if (d > 0 ? cur() && cur().parentElement : up > 0) { up += d; show(); }
   }
-  function words(t) {
+  function text(t) {
     var s = typeof t.innerText === 'string' ? t.innerText : '';
     if (!s) { // svg: its texts, apart
       for (var w = D.createTreeWalker(t, 4), x = [], n; (n = w.nextNode()) && x.length < 200;) x.push(n.data);
       s = x.join(' ');
     }
-    s = s.replace(/\s+/g, ' ').trim();
-    if (!s) s = t.getAttribute('aria-label') || t.getAttribute('alt') || t.getAttribute('title') || '<' + name(t) + '>';
+    return s.replace(/\s+/g, ' ').trim();
+  }
+  function words(t) {
+    var s = text(t) || t.getAttribute('aria-label') || t.getAttribute('alt') || t.getAttribute('title') || '<' + name(t) + '>';
     return s.slice(0, 1000);
   }
   var cursor = null; // the page's own cursor on <html>, while picking sets its own
@@ -112,12 +152,12 @@
       e.preventDefault(); e.stopImmediatePropagation();
       if (k !== 'click') return;
       var t = under(e);
-      if (t !== hov) { hov = t; up = 0; } // a tap: no pointer went over it first
+      if (t !== hov) over(t); // a tap: no pointer went over it first
       t = cur();
       if (!t) return;
-      var p = anchor(t);
+      var p = anchor(t), u = unit(t);
       stop(false);
-      send({ t: 'picked', v: V, at: p.at, a: p.a, quote: words(t) });
+      send({ t: 'picked', v: V, at: p.at, a: p.a, k: u.k, quote: u.k ? u.els.map(text).filter(Boolean).join(' ').slice(0, 1000) || u.k : words(t) });
     }, true);
   });
   // a tap: the page doesn't see it either, and the page still scrolls
@@ -152,15 +192,20 @@
     paint();
   }
   // ponytail: an element clipped by a scrolled box of the page still has its mark, outside the box
+  var moved = '';
   function paint() {
     if (shown.length) ensure();
+    var mv = [];
     shown.forEach(function (x) {
       // not on an element hidden in place (a deck's other slides): its badge would take the clicks there
-      var t = find(x.m), r = t && t.getBoundingClientRect();
-      var on = !!(r && (r.width || r.height)) && (!t.checkVisibility || t.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
-      if (on) place(x.box, r);
-      if (x.box.style.display !== (on ? 'block' : 'none')) x.box.style.display = on ? 'block' : 'none';
+      var f = find(x.m), r = f && around(f.els);
+      if (r) place(x.box, r);
+      if (x.box.style.display !== (r ? 'block' : 'none')) x.box.style.display = r ? 'block' : 'none';
+      if (f && !f.ok) mv = mv.concat(x.m.ids || []);
     });
+    // the viewer says which threads may have moved, once the page's scripts have drawn
+    var k = JSON.stringify(mv);
+    if (k !== moved && D.readyState === 'complete') { moved = k; send({ t: 'moved', ids: mv }); }
   }
   function repaint() { if (!tick) tick = requestAnimationFrame(function () { tick = 0; paint(); }); }
   W.addEventListener('scroll', repaint, true);
@@ -174,7 +219,7 @@
     else if (m.t === 'climb') climb(m.d > 0 ? 1 : -1);
     else if (m.t === 'marks' && Array.isArray(m.marks)) { marks = m.marks; build(); }
     else if (m.t === 'reveal') {
-      var t = find(m);
+      var f = find(m), t = f && f.els[0];
       if (t) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   });

@@ -844,16 +844,17 @@
   // the comment here, and the server checks the element. Nothing it posts
   // costs a request: the page could post it in a loop.
   // PN.on: the panel is open; list: the threads placed on version listV;
-  // draft: {v, at, a, quote} of the element picked (a: the way to it from
-  // the element at, for one the page's script made); text: the words typed for it,
+  // draft: {v, at, a, k, quote} of the element picked (a: the way to it from
+  // the element at, for one the page's script made; k: the item it is, named by the script); text: the words typed for it,
   // kept across a new pick; replies: words typed per thread; box: the open
   // thread's reply box, kept across lists (a reply being sent stays so);
   // msg: a note for the reader about picking; loadErr: why the list could not
   // be loaded; frameV: the version the frame was asked for (load): its
   // ordinals are that version's; none: the frame's page has no ordinals;
-  // edit: {id, text, node} of one's own comment being changed.
+  // edit: {id, text, node} of one's own comment being changed; moved: the threads
+  // whose element shows other words now, as the frame says (a hint, as all it says).
   var PN = { on: false, list: [], listV: 0, seq: 0, active: '', draft: null, text: '', picking: false, wantPick: false, done: false, replies: {}, box: null,
-    msg: '', loadErr: '', stale: false, frameV: 0, none: false, edit: null };
+    msg: '', loadErr: '', stale: false, frameV: 0, none: false, edit: null, moved: {} };
   // takeAnchor: version h only added a thread's id to an element (htmlanchor.go).
   // On the version before, the frame shows that page already: it is shown as h.
   function takeAnchor(h) {
@@ -906,8 +907,9 @@
     var at = {}, marks = [];
     if (PN.on && PN.listV === state.shown) shownThreads().forEach(function (t) {
       if (t.root.at == null) return;
-      var k = t.root.at + ' ' + (t.root.a || ''), m = at[k];
-      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', id: t.root.id, n: 0, on: false }; marks.push(m); }
+      var k = JSON.stringify([t.root.at, t.root.a || '', t.root.b || '']), m = at[k];
+      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', k: t.root.b || '', q: t.root.quote || '', id: t.root.id, ids: [], n: 0, on: false }; marks.push(m); }
+      m.ids.push(t.root.id);
       m.n += 1 + t.replies.length;
       if (t.root.id === PN.active) { m.id = t.root.id; m.on = true; }
     });
@@ -946,7 +948,7 @@
     // its own version): its marks, and picking if it was asked for (the old page may have had the message).
     // The page can post this too: it costs no request (load asks for the threads)
     if (m.t === 'ready' && m.v === PN.frameV) {
-      PN.marks = null; sendMarks();
+      PN.marks = null; PN.moved = {}; sendMarks();
       PN.none = m.n === 0; // too big or too deep: the server gave it no ordinals (htmlanchor.go)
       if (PN.none && (PN.wantPick || PN.picking)) pickMode(false);
       else if ((PN.wantPick || PN.picking) && PN.on && pageNotes()) pickMode(true);
@@ -955,9 +957,16 @@
     }
     if (!pageNotes()) return;
     if (m.t === 'cancel') return pickMode(false);
+    if (m.t === 'moved' && Array.isArray(m.ids)) {
+      var mv = {};
+      m.ids.forEach(function (id) { if (typeof id === 'string' && PN.list.some(function (c) { return c.id === id; })) mv[id] = true; });
+      if (JSON.stringify(mv) !== JSON.stringify(PN.moved)) { PN.moved = mv; renderNotes(); }
+      return;
+    }
     // an element of the page the frame was asked for: its ordinals are that version's
     if (m.t === 'picked' && PN.picking && m.v === PN.frameV && typeof m.at === 'number' && m.at >= 0 && m.at % 1 === 0) {
-      PN.draft = { v: PN.frameV, at: m.at, a: typeof m.a === 'string' ? m.a.slice(0, 1000) : '', quote: String(m.quote || '').slice(0, 1000) };
+      var str = function (x, n) { return typeof x === 'string' ? x.slice(0, n) : ''; };
+      PN.draft = { v: PN.frameV, at: m.at, a: str(m.a, 1000), k: str(m.k, 200), quote: str(m.quote, 1000) };
       pickMode(false);
       var ta = $('notesDraft').querySelector('textarea');
       if (ta) ta.focus();
@@ -1021,7 +1030,7 @@
       dr.textContent = '';
       dr.appendChild(el('div', { class: 'note on' }, [el('div', { class: 'quote', text: clipQuote(d.quote) }),
         composer('Add a comment…', 'Comment', PN.text, function (v) { PN.text = v; setBusy(notesBusy()); }, function (body) {
-          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, a: d.a, quote: d.quote }).then(function (j) {
+          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, a: d.a, b: d.k, quote: d.quote }).then(function (j) {
             if (PN.draft !== d) return;
             PN.draft = null; PN.text = ''; PN.active = j.comment.id;
             // its version, before the socket says so (or if it is down): the list then has it
@@ -1053,12 +1062,13 @@
       });
       card.addEventListener('click', function () {
         PN.active = on ? '' : r.id;
-        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '' });
+        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
         renderNotes(); setBusy(notesBusy());
       });
       card.appendChild(el('div', { class: 'quote', text: clipQuote(r.quote) }));
       if (r.resolved) card.appendChild(el('div', { class: 'warn', text: 'Resolved' }));
       if (r.gone) card.appendChild(el('div', { class: 'warn', text: 'The element it was on is no longer in the page.' }));
+      else if (PN.moved[r.id]) card.appendChild(el('div', { class: 'warn', text: 'It may have moved: the page draws something else where it was, so it is shown on the element around it.' }));
       [r].concat(t.replies).forEach(function (c) {
         var acts = el('span', { class: 'acts' });
         var act = function (label, fn) { acts.appendChild(el('button', { class: 'link small', type: 'button', text: label, onclick: function (e) { e.stopPropagation(); fn(); } })); };

@@ -192,16 +192,32 @@ down arrow goes back. An element a script made has no ordinal, and neither
 has the source's place for it: its thread's id goes on the nearest element
 around it that has one, and the thread also keeps the way down from there
 as a CSS selector, `g:nth-child(3) > text:nth-child(2)` (in the comment's
-`a`). The mark is drawn on the element that selector finds, or on the one
-with the id when the script made something else this time. Agents read the
+`a`), and the words the element showed (the quote). The mark is drawn on
+the element that selector finds if it still shows those words. If not, the
+script drew something else in its place: the mark goes on the element with
+the id, and the panel says the thread may have moved. Agents read the
 selector as `inside`. An element whose ordinal is on other elements too is
 treated the same way: copies (`cloneNode`, `innerHTML` used again) carry
 it, and a `<template>`'s contents get none for that reason. The click, and
 on a phone the tap, never reaches the page: the picker's listeners are the
 first on the window, before the page's scripts run.
 
+**Items a script draws.** A selector follows places, so it breaks when the
+script draws in another order or another structure. The script can name
+what it draws instead: `data-vitrine-key="kubectl"` on each piece of one
+item (its box, its title, its caption, even in different layers), taken
+from the item's data. Pointing at any piece outlines the whole item, named
+by its key; the arrows still go to the elements around it. Its thread keeps
+the key (the comment's `b`), and its mark covers every element with that
+key, wherever the script draws them next time. The guide asks agents to set
+keys from the data and to keep them when they redraw; `read` shows a
+thread's `key`. Without a key the selector and its check above apply. The
+thread's id still goes on the nearest element of the source, where agents
+see it and the server can tell when it is dropped.
+
 **Adding a thread.** The viewer sends the version it shows, the ordinal, the
-selector if any, and the element's text (shown as the thread's quote). The server writes the
+selector and the key if any, and the element's text (shown as the thread's
+quote). The server writes the
 new thread's id into that start tag of the latest version, as a new version
 with the note `comment`, by the person commenting. That needs only interact
 access: the server writes the change, and it is only that attribute.
@@ -251,9 +267,8 @@ What is not done: deleting a thread leaves its id in the page (read does
 not list it; an agent may drop it); a thread whose row fails to store after its id went in leaves the id alone in
 the page (the person tries again, with a new id). Elements of svg titles
 and the like, which the tokenizer reads as text, have no ordinal: like
-elements a script made, they are reached by a selector. A selector follows
-places, not content: if the script draws its elements in another order,
-the mark lands on another one.
+elements a script made, they are reached by a selector. Whether a thread
+may have moved is worked out in the frame, so agents don't see it.
 
 ## Why not a CRDT
 

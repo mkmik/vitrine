@@ -41,15 +41,35 @@ tool("share", id=aid, who="viewer@example.com", level="view")
 deep = tool("create", html="<!doctype html><body>" + "<div>" * 600 + "deep</body>", title="Deep")["result"]["id"]
 tool("share", id=deep, who="friend@example.com", level="interact")
 
+# a page its script draws: items named with data-vitrine-key, and words that are not.
+# DRAWN draws them again otherwise: in layers, in the other order
+DRAW = """<!doctype html><html><body>
+<div id="d"></div>
+<div id="u"></div>
+<script>
+var items = [['alpha', 'Alpha', 'one'], ['beta', 'Beta', 'two']], d = document.getElementById('d'), u = document.getElementById('u');
+function piece(tag, text, key) { var e = document.createElement(tag); e.textContent = text; e.setAttribute('data-vitrine-key', key); return e; }
+items.forEach(function (it) { var p = document.createElement('p'); p.append(piece('b', it[1], it[0]), ' ', piece('i', it[2], it[0])); d.append(p); });
+['first', 'second'].forEach(function (w) { var e = document.createElement('span'); e.textContent = w; u.append(e, ' '); });
+</script></body></html>"""
+DRAWN = """var items = [['alpha', 'Alpha', 'one'], ['beta', 'Beta', 'two']], d = document.getElementById('d'), u = document.getElementById('u');
+function piece(tag, text, key) { var e = document.createElement(tag); e.textContent = text; e.setAttribute('data-vitrine-key', key); return e; }
+var tl = document.createElement('div'), sl = document.createElement('div'); d.append(tl, sl);
+items.slice().reverse().forEach(function (it) { tl.append(piece('b', it[1], it[0]), ' '); sl.append(piece('i', it[2], it[0]), ' '); });
+['second', 'first'].forEach(function (w) { var e = document.createElement('span'); e.textContent = w; u.append(e, ' '); });
+"""
+draw = tool("create", html=DRAW, title="Drawn")["result"]["id"]
+tool("share", id=draw, who="friend@example.com", level="interact")
+
 def frame_of(pg):
     return wait_for(lambda: (lambda f: f.evaluate("!!document.getElementById('target')") and f)(pg.locator("#frame").element_handle().content_frame()))
 
 def outlined(f):
     return f.evaluate("(() => { const b = document.querySelector('vitrine-pick'); return b && b.style.display === 'block' && b.textContent; })()")
 
-def pick(pg, sel):
+def pick(pg, sel, f=None):
     pg.click("#pickBtn")
-    f = frame_of(pg)
+    f = f or frame_of(pg)
     el = f.locator(sel)
     el.hover()
     shown = wait_for(lambda: outlined(f))
@@ -170,6 +190,39 @@ with sync_playwright() as p:
         friend.goto(BASE + "/a/" + deep)
         friend.click("#notesBtn")
         check(wait_for(lambda: "not available on this page" in friend.inner_text("#notesMsg") and friend.locator("#pickBtn").is_hidden()), name + ": a page with no ordinals says so, and offers no picking")
+
+        # a drawn page: an item its script names is picked whole, and its thread follows it when the drawing changes
+        friend.goto(BASE + "/a/" + draw)
+        fd = wait_for(lambda: (lambda f: f.evaluate("!!document.querySelector('[data-vitrine-key]')") and f)(friend.locator("#frame").element_handle().content_frame()))
+        friend.click("#notesBtn"); friend.click("#pickBtn")
+        fd.locator("b", has_text="Alpha").hover()
+        check(wait_for(lambda: outlined(fd) == "alpha"), name + ": an item is outlined by its name: %r" % outlined(fd))
+        whole = "(() => { const r = [...document.querySelectorAll('[data-vitrine-key=alpha]')].map(e => e.getBoundingClientRect()), l = Math.min(...r.map(x => x.left)), w = Math.max(...r.map(x => x.right)) - l; return [...document.querySelectorAll(SEL)].some(m => m.style.display === 'block' && Math.abs(parseFloat(m.style.left) - l) < 1 && Math.abs(parseFloat(m.style.width) - w) < 1); })()"
+        check(fd.evaluate(whole.replace("SEL", "'vitrine-pick'")), name + ": the outline takes all its pieces")
+        friend.keyboard.press("ArrowUp")
+        check(wait_for(lambda: outlined(fd) == "p"), name + ": up leaves the item: %r" % outlined(fd))
+        friend.keyboard.press("ArrowDown")
+        fd.locator("b", has_text="Alpha").click()
+        check(wait_for(lambda: "Alpha one" in friend.inner_text("#notesDraft")), name + ": the draft quotes the item's words")
+        friend.fill("#notesDraft textarea", "item? " + name)
+        friend.click("#notesDraft button.primary")
+        check(wait_for(lambda: any(t.get("key") == "alpha" and t["comments"][0]["body"] == "item? " + name for t in tool("read", id=draw)["result"].get("comments", []))), name + ": an agent reads the item's key")
+        label = pick(friend, "#u span:nth-child(2)", fd)
+        check(label == "span", name + ": words with no name are picked as themselves: %r" % label)
+        friend.fill("#notesDraft textarea", "word? " + name)
+        friend.click("#notesDraft button.primary")
+        check(wait_for(lambda: "word? " + name in friend.inner_text("#notesList")), name + ": and commented on")
+        # the agent draws it again, keeping the ids and the keys
+        res = tool("read", id=draw)
+        src = res["html"]
+        tool("rewrite", id=draw, base_version=res["result"]["head"], html=src[:src.index("var items")] + DRAWN + src[src.index("</script>"):])
+        fd = wait_for(lambda: (lambda f: f.evaluate("!!document.querySelector('#d div')") and f)(friend.locator("#frame").element_handle().content_frame()))
+        check(wait_for(lambda: fd.evaluate(whole.replace("SEL", "'vitrine-mark'"))), name + ": the item's thread follows it into the new drawing")
+        check(wait_for(lambda: friend.locator("#notesList .note", has_text="word? " + name).filter(has_text="may have moved").count() == 1), name + ": the words' thread says it may have moved: %r" % friend.inner_text("#notesList"))
+        check(friend.locator("#notesList .note", has_text="item? " + name).filter(has_text="may have moved").count() == 0, name + ": the item's does not")
+        check(fd.evaluate("(() => { const u = document.getElementById('u').getBoundingClientRect(); return [...document.querySelectorAll('vitrine-mark')].some(m => m.style.display === 'block' && Math.abs(parseFloat(m.style.width) - u.width) < 1); })()"), name + ": its mark is on the element around")
+        res = tool("read", id=draw)["result"]
+        tool("rewrite", id=draw, base_version=res["head"], html=DRAW)
         b.close()
         # the next engine starts from a page with no threads on its elements
         res = tool("read", id=aid)["result"]

@@ -298,9 +298,18 @@ func TestPageComments(t *testing.T) {
 		if code, out := req("bob", "POST", base, map[string]any{"body": "this box", "version": 13, "at": 2, "a": path, "quote": "Scheduler"}); code != 200 || out["comment"].(map[string]any)["a"] != path {
 			t.Fatalf("on a drawn element: %d %v", code, out)
 		}
+		// an item the script names: the thread keeps its key
+		for _, bad := range []string{strings.Repeat("k", 201), "a\nb"} {
+			if code, _ := req("bob", "POST", base, map[string]any{"body": "x", "version": 14, "at": 2, "b": bad}); code != 400 {
+				t.Fatalf("key %q: %d", bad, code)
+			}
+		}
+		if code, out := req("bob", "POST", base, map[string]any{"body": "the scheduler", "version": 14, "at": 2, "a": path, "b": "client scheduler", "quote": "Scheduler"}); code != 200 || out["comment"].(map[string]any)["b"] != "client scheduler" {
+			t.Fatalf("on an item: %d %v", code, out)
+		}
 		res, _, _ = call(t, s, p, "read", map[string]any{"id": a.ID})
-		if !strings.Contains(fmt.Sprint(res["comments"]), "inside:"+path) {
-			t.Fatalf("an agent reads where it is: %v", res["comments"])
+		if ts := fmt.Sprint(res["comments"]); !strings.Contains(ts, "inside:"+path) || !strings.Contains(ts, "key:client scheduler") {
+			t.Fatalf("an agent reads where they are: %v", res["comments"])
 		}
 	})
 }
