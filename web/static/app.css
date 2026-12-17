@@ -78,6 +78,9 @@ body.notes-on .stage { margin-right: min(380px, 100vw); }
 .note { margin: 8px 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
 .note.on { border-color: #e8a400; box-shadow: 0 0 0 1px #e8a400; }
 .note.done { opacity: .7; }
+.note .head { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
+.note .pin { flex: none; min-width: 20px; height: 20px; border-radius: 10px; background: #e8a400; color: #000; font: 600 12px/20px system-ui, sans-serif; text-align: center; padding: 0 5px; box-sizing: border-box; }
+.note .head .quote { margin-bottom: 0; flex: 1; min-width: 0; }
 .note .quote { font-size: 13px; color: var(--muted); border-left: 3px solid #e8a400; padding-left: 8px; margin-bottom: 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .note .warn { font-size: 12px; color: var(--muted); font-style: italic; margin-bottom: 6px; }
 .note .c + .c { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }

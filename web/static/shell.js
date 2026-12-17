@@ -896,9 +896,11 @@
     if (!b && state.pendingHead && (auto || phone.matches)) load(state.pendingHead);
   }
   function notesBusy() { return PN.on && (PN.picking || !!PN.draft || !!(PN.active && (PN.replies[PN.active] || '').trim())); }
+  // n: the thread's number, on its card and its mark: in the order threads were
+  // started (the list's order), resolved ones counted, so numbers don't shift
   function threads() {
     var by = {}, out = [];
-    PN.list.forEach(function (c) { if (!c.parent) { by[c.id] = { root: c, replies: [] }; out.push(by[c.id]); } });
+    PN.list.forEach(function (c) { if (!c.parent) { by[c.id] = { root: c, replies: [], n: out.length + 1 }; out.push(by[c.id]); } });
     PN.list.forEach(function (c) { if (c.parent && by[c.parent]) by[c.parent].replies.push(c); });
     return out;
   }
@@ -908,9 +910,9 @@
     if (PN.on && PN.listV === state.shown) shownThreads().forEach(function (t) {
       if (t.root.at == null) return;
       var k = JSON.stringify([t.root.at, t.root.a || '', t.root.b || '']), m = at[k];
-      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', k: t.root.b || '', q: t.root.quote || '', id: t.root.id, ids: [], n: 0, on: false }; marks.push(m); }
+      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', k: t.root.b || '', q: t.root.quote || '', id: t.root.id, ids: [], n: '', on: false }; marks.push(m); }
       m.ids.push(t.root.id);
-      m.n += 1 + t.replies.length;
+      m.n += (m.n ? ',' : '') + t.n; // threads on one element: one mark, their numbers
       if (t.root.id === PN.active) { m.id = t.root.id; m.on = true; }
     });
     var key = JSON.stringify(marks);
@@ -1065,7 +1067,7 @@
         if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
         renderNotes(); setBusy(notesBusy());
       });
-      card.appendChild(el('div', { class: 'quote', text: clipQuote(r.quote) }));
+      card.appendChild(el('div', { class: 'head' }, [el('span', { class: 'pin', text: String(t.n), title: 'Its number on the page' }), el('div', { class: 'quote', text: clipQuote(r.quote) })]));
       if (r.resolved) card.appendChild(el('div', { class: 'warn', text: 'Resolved' }));
       if (r.gone) card.appendChild(el('div', { class: 'warn', text: 'The element it was on is no longer in the page.' }));
       else if (PN.moved[r.id]) card.appendChild(el('div', { class: 'warn', text: 'It may have moved: the page draws something else where it was, so it is shown on the element around it.' }));

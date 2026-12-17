@@ -117,6 +117,7 @@ with sync_playwright() as p:
         wait_for(lambda: of.evaluate("document.querySelectorAll('vitrine-badge').length") == 1)
         of.locator("vitrine-badge").click()
         check(wait_for(lambda: owner.locator("#notesList .note.on").count() == 1), name + ": the badge opens the thread")
+        check(of.locator("vitrine-badge").inner_text() == owner.locator("#notesList .note.on .pin").inner_text(), name + ": the badge has the thread's number, as its card: %r" % of.locator("vitrine-badge").inner_text())
         owner.fill("#notesList .note.on textarea", "yes, see Q2 " + name)
         owner.click("#notesList .note.on button.primary")
         check(wait_for(lambda: "yes, see Q2 " + name in friend.inner_text("#notesList")), name + ": the reply reaches the commenter live")

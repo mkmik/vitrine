@@ -182,7 +182,7 @@
     shown = marks.map(function (m) {
       var b = mk('vitrine-mark', 'display:none;border:2px ' + (m.on ? 'solid #e8a400' : 'dashed rgba(232,164,0,.8)') + ';background:' + (m.on ? 'rgba(255,196,0,.12)' : 'transparent') + ';border-radius:3px;');
       var n = mk('vitrine-badge', 'position:absolute;right:-10px;top:-10px;min-width:20px;height:20px;border-radius:10px;background:#e8a400;color:#000;font:600 12px/20px system-ui,sans-serif;text-align:center;padding:0 5px;cursor:pointer;pointer-events:auto;box-shadow:0 1px 3px rgba(0,0,0,.3);');
-      n.textContent = String(m.n || 1);
+      n.textContent = String(m.n || ''); // the threads' numbers, as on their cards
       n.title = 'Open the comment';
       n.addEventListener('click', function (e) { e.stopPropagation(); send({ t: 'open', id: String(m.id) }); });
       b.appendChild(n);

@@ -202,6 +202,11 @@ it, and a `<template>`'s contents get none for that reason. The click, and
 on a phone the tap, never reaches the page: the picker's listeners are the
 first on the window, before the page's scripts run.
 
+Each thread has a number, in the order threads were started, resolved
+ones included so numbers don't shift. Its mark on the page and its card in
+the panel show the same number; a mark on an element with several threads
+shows all their numbers.
+
 **Items a script draws.** A selector follows places, so it breaks when the
 script draws in another order or another structure. The script can name
 what it draws instead: `data-vitrine-key="kubectl"` on each piece of one
