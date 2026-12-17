@@ -44,12 +44,15 @@ tool("share", id=deep, who="friend@example.com", level="interact")
 def frame_of(pg):
     return wait_for(lambda: (lambda f: f.evaluate("!!document.getElementById('target')") and f)(pg.locator("#frame").element_handle().content_frame()))
 
+def outlined(f):
+    return f.evaluate("(() => { const b = document.querySelector('vitrine-pick'); return b && b.style.display === 'block' && b.textContent; })()")
+
 def pick(pg, sel):
     pg.click("#pickBtn")
     f = frame_of(pg)
     el = f.locator(sel)
     el.hover()
-    shown = wait_for(lambda: f.evaluate("(() => { const b = document.querySelector('vitrine-pick'); return b && b.style.display === 'block' && b.textContent; })()"))
+    shown = wait_for(lambda: outlined(f))
     el.click()
     return shown
 
@@ -107,9 +110,21 @@ with sync_playwright() as p:
         check(friend.locator("#notesList .c-edit").count() == 0, name + ": the editor closes")
         check(tool("read", id=aid)["result"]["head"] == head + 1, name + ": editing made no version")
 
-        # an element the page's script made: its nearest element from the source is taken
-        label = pick(friend, "#bar")
-        check(label == "div#chart", name + ": a drawn element picks its container: %r" % label)
+        # an element the page's script made is picked as itself, like an inspector does; the arrows go to the one around it and back
+        friend.click("#pickBtn")
+        ff.locator("#bar").hover()
+        check(wait_for(lambda: outlined(ff) == "span#bar"), name + ": a drawn element is outlined itself: %r" % outlined(ff))
+        friend.keyboard.press("ArrowUp")
+        check(wait_for(lambda: outlined(ff) == "div#chart"), name + ": up outlines the element around it: %r" % outlined(ff))
+        friend.keyboard.press("ArrowDown")
+        check(wait_for(lambda: outlined(ff) == "span#bar"), name + ": down goes back: %r" % outlined(ff))
+        ff.locator("#bar").click()
+        check(wait_for(lambda: "bar drawn by script" in friend.inner_text("#notesDraft")), name + ": its words head the draft")
+        friend.fill("#notesDraft textarea", "bar? " + name)
+        friend.click("#notesDraft button.primary")
+        check(wait_for(lambda: any(t.get("inside") == "span:nth-child(1)" and t["comments"][0]["body"] == "bar? " + name for t in tool("read", id=aid)["result"].get("comments", []))), name + ": an agent reads the way to it from its element")
+        check(wait_for(lambda: ff.evaluate("[...document.querySelectorAll('vitrine-mark')].some(m => m.style.display === 'block' && Math.abs(parseFloat(m.style.width) - document.getElementById('bar').getBoundingClientRect().width) < 1)")), name + ": its mark is on the drawn element")
+        label = pick(friend, "#target")
         friend.press("#notesDraft textarea", "Escape")
         check(wait_for(lambda: friend.inner_text("#notesDraft") == ""), name + ": Escape drops the draft")
         friend.click("#pickBtn"); friend.keyboard.press("Escape")
@@ -128,7 +143,7 @@ with sync_playwright() as p:
         friend.keyboard.press("Enter")
         check(wait_for(lambda: friend.locator("#notesList .note.on").count() == was), name + ": and the card keeps the keyboard")
         label = pick(friend, "#rows li:nth-child(2)")
-        check(label == "ul#rows", name + ": copies of a template's element pick their container: %r" % label)
+        check(label == "li", name + ": a copy of a template's element is picked itself: %r" % label)
         friend.press("#notesDraft textarea", "Escape")
 
         # a new version while someone picks: it waits, and the comment goes on the new page after picking again there

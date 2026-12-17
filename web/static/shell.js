@@ -844,7 +844,8 @@
   // the comment here, and the server checks the element. Nothing it posts
   // costs a request: the page could post it in a loop.
   // PN.on: the panel is open; list: the threads placed on version listV;
-  // draft: {v, at, quote} of the element picked; text: the words typed for it,
+  // draft: {v, at, a, quote} of the element picked (a: the way to it from
+  // the element at, for one the page's script made); text: the words typed for it,
   // kept across a new pick; replies: words typed per thread; box: the open
   // thread's reply box, kept across lists (a reply being sent stays so);
   // msg: a note for the reader about picking; loadErr: why the list could not
@@ -905,8 +906,8 @@
     var at = {}, marks = [];
     if (PN.on && PN.listV === state.shown) shownThreads().forEach(function (t) {
       if (t.root.at == null) return;
-      var m = at[t.root.at];
-      if (!m) { m = at[t.root.at] = { at: t.root.at, id: t.root.id, n: 0, on: false }; marks.push(m); }
+      var k = t.root.at + ' ' + (t.root.a || ''), m = at[k];
+      if (!m) { m = at[k] = { at: t.root.at, a: t.root.a || '', id: t.root.id, n: 0, on: false }; marks.push(m); }
       m.n += 1 + t.replies.length;
       if (t.root.id === PN.active) { m.id = t.root.id; m.on = true; }
     });
@@ -956,7 +957,7 @@
     if (m.t === 'cancel') return pickMode(false);
     // an element of the page the frame was asked for: its ordinals are that version's
     if (m.t === 'picked' && PN.picking && m.v === PN.frameV && typeof m.at === 'number' && m.at >= 0 && m.at % 1 === 0) {
-      PN.draft = { v: PN.frameV, at: m.at, quote: String(m.quote || '').slice(0, 1000) };
+      PN.draft = { v: PN.frameV, at: m.at, a: typeof m.a === 'string' ? m.a.slice(0, 1000) : '', quote: String(m.quote || '').slice(0, 1000) };
       pickMode(false);
       var ta = $('notesDraft').querySelector('textarea');
       if (ta) ta.focus();
@@ -1020,7 +1021,7 @@
       dr.textContent = '';
       dr.appendChild(el('div', { class: 'note on' }, [el('div', { class: 'quote', text: clipQuote(d.quote) }),
         composer('Add a comment…', 'Comment', PN.text, function (v) { PN.text = v; setBusy(notesBusy()); }, function (body) {
-          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, quote: d.quote }).then(function (j) {
+          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, a: d.a, quote: d.quote }).then(function (j) {
             if (PN.draft !== d) return;
             PN.draft = null; PN.text = ''; PN.active = j.comment.id;
             // its version, before the socket says so (or if it is down): the list then has it
@@ -1052,7 +1053,7 @@
       });
       card.addEventListener('click', function () {
         PN.active = on ? '' : r.id;
-        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at });
+        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '' });
         renderNotes(); setBusy(notesBusy());
       });
       card.appendChild(el('div', { class: 'quote', text: clipQuote(r.quote) }));
@@ -1106,7 +1107,14 @@
     document.querySelector('#notes [data-close]').addEventListener('click', function () { openNotes(false); });
     $('pickBtn').addEventListener('click', function () { pickMode(!PN.picking && !PN.wantPick); });
     $('notesDone').addEventListener('change', function (e) { PN.done = e.target.checked; renderNotes(); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && PN.picking) pickMode(false); });
+    document.addEventListener('keydown', function (e) {
+      if (!PN.picking) return;
+      if (e.key === 'Escape') pickMode(false);
+      // the element around the one outlined, as in the frame (pick.js), where the keys go once it has the focus
+      else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName)) {
+        e.preventDefault(); toPick({ t: 'climb', d: e.key === 'ArrowUp' ? 1 : -1 });
+      }
+    });
   }
 
   var consentKey = 'vitrine.consent.' + A.id, consent = null, consentWait = null;

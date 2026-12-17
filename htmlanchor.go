@@ -166,6 +166,14 @@ func tagElements(src string) string {
 // inside another attribute's value can't fool it.
 var threadAttrRE = regexp.MustCompile(`(?i)[\s/"']` + threadAttr + `(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + "`" + `]+)|[\s/>]|$)`)
 
+// pathRE: the way from an element with an ordinal down to one the page's
+// script made, as the frame writes it (web/pick.js): each step a child by its
+// place, with its tag name when that is a plain one. The frame runs it with
+// querySelector as it is.
+var pathRE = regexp.MustCompile(`^` + pathStep + `(?: > ` + pathStep + `)*$`)
+
+const pathStep = `(?:\*|[A-Za-z][A-Za-z0-9-]*):nth-child\([1-9][0-9]{0,5}\)`
+
 // anchorThread adds thread id to the element of start tag n of src.
 func anchorThread(src string, n int, id string) (string, error) {
 	s, e, attrs, tpl := -1, -1, []html.Attribute(nil), false

@@ -288,5 +288,19 @@ func TestPageComments(t *testing.T) {
 		if res, _, _ := call(t, s, p, "read", map[string]any{"id": a.ID}); len(res["comments"].([]any)) != 9 {
 			t.Fatalf("after commenting at once: %v", res["comments"])
 		}
+		// an element the page's script made: the way to it from its element goes with the thread
+		for _, bad := range []string{"span", "span:nth-child(0)", "span:nth-child(1) > ", "span:nth-child(1),b", "a.b:nth-child(1)"} {
+			if code, _ := req("bob", "POST", base, map[string]any{"body": "x", "version": 13, "at": 2, "a": bad}); code != 400 {
+				t.Fatalf("path %q: %d", bad, code)
+			}
+		}
+		path := "g:nth-child(3) > *:nth-child(1) > text:nth-child(12)"
+		if code, out := req("bob", "POST", base, map[string]any{"body": "this box", "version": 13, "at": 2, "a": path, "quote": "Scheduler"}); code != 200 || out["comment"].(map[string]any)["a"] != path {
+			t.Fatalf("on a drawn element: %d %v", code, out)
+		}
+		res, _, _ = call(t, s, p, "read", map[string]any{"id": a.ID})
+		if !strings.Contains(fmt.Sprint(res["comments"]), "inside:"+path) {
+			t.Fatalf("an agent reads where it is: %v", res["comments"])
+		}
 	})
 }

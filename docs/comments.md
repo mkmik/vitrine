@@ -184,16 +184,24 @@ no element has as its own attribute is left out (and the check repeated,
 since that can change what follows). The server takes a thread only on an
 element the frame has an ordinal for. A page with more than 50000 elements,
 or too deep for the parser (512 open elements), gets none, and takes no
-threads: the viewer says so. In pick mode the frame outlines
-the element under the pointer that has an ordinal: one a script made has
-none, so the nearest ancestor that has one is taken. So is one whose
-ordinal is on other elements too: copies (`cloneNode`, `innerHTML` used
-again) carry it, and a `<template>`'s contents get none for that reason. The
-click, and on a phone the tap, never reaches the page: the picker's
-listeners are the first on the window, before the page's scripts run.
+threads: the viewer says so.
 
-**Adding a thread.** The viewer sends the version it shows, the ordinal and
-the element's text (shown as the thread's quote). The server writes the
+In pick mode the frame outlines the element under the pointer, as a
+browser's inspector does. The up arrow outlines the element around it, the
+down arrow goes back. An element a script made has no ordinal, and neither
+has the source's place for it: its thread's id goes on the nearest element
+around it that has one, and the thread also keeps the way down from there
+as a CSS selector, `g:nth-child(3) > text:nth-child(2)` (in the comment's
+`a`). The mark is drawn on the element that selector finds, or on the one
+with the id when the script made something else this time. Agents read the
+selector as `inside`. An element whose ordinal is on other elements too is
+treated the same way: copies (`cloneNode`, `innerHTML` used again) carry
+it, and a `<template>`'s contents get none for that reason. The click, and
+on a phone the tap, never reaches the page: the picker's listeners are the
+first on the window, before the page's scripts run.
+
+**Adding a thread.** The viewer sends the version it shows, the ordinal, the
+selector if any, and the element's text (shown as the thread's quote). The server writes the
 new thread's id into that start tag of the latest version, as a new version
 with the note `comment`, by the person commenting. That needs only interact
 access: the server writes the change, and it is only that attribute.
@@ -242,8 +250,10 @@ changes the row, not the page, so no version is made.
 What is not done: deleting a thread leaves its id in the page (read does
 not list it; an agent may drop it); a thread whose row fails to store after its id went in leaves the id alone in
 the page (the person tries again, with a new id). Elements of svg titles
-and the like, which the tokenizer reads as text, have no ordinal: picking
-there takes the element around them.
+and the like, which the tokenizer reads as text, have no ordinal: like
+elements a script made, they are reached by a selector. A selector follows
+places, not content: if the script draws its elements in another order,
+the mark lands on another one.
 
 ## Why not a CRDT
 

@@ -2,7 +2,9 @@
    to comment on, like a browser's element inspector, and marking the elements
    that have threads. The viewer (web/static/shell.js) holds the threads and
    draws them in its panel; this only says which element, by the ordinal the
-   server gave each one in the page's source (data-vitrine-at, htmlanchor.go).
+   server gave each one in the page's source (data-vitrine-at, htmlanchor.go),
+   and for an element the page's script made, the way to it from the nearest
+   one with an ordinal (a CSS selector).
    The page's own scripts run here too and can post the same messages: the
    viewer takes them as hints, and the person still writes the comment there. */
 (function () {
@@ -33,34 +35,74 @@
     var all = D.querySelectorAll('[' + AT + '="' + (n | 0) + '"]');
     return all.length === 1 ? all[0] : null;
   }
-  // the element under the pointer that the source has, or the nearest one around it
-  function target(e) {
-    var t = e.target;
-    if (!t || t.nodeType !== 1 || (layer && layer.contains(t))) return null;
-    for (t = t.closest('[' + AT + ']'); t && only(t.getAttribute(AT)) !== t; t = t.parentElement && t.parentElement.closest('[' + AT + ']'));
-    return t;
+  // where element t is: the nearest element around it (or t) that alone has
+  // its ordinal, and the way down from there (a, "" for that element itself);
+  // null when none is around it (the source has no <body>, and the script made t)
+  function anchor(t) {
+    for (var a = []; t; t = t.parentElement) {
+      var n = t.getAttribute(AT);
+      if (n !== null && only(n) === t) return { at: +n, a: a.join(' > ') };
+      var i = 1;
+      for (var s = t.previousElementSibling; s; s = s.previousElementSibling) i++;
+      a.unshift((/^[a-z][a-z0-9-]*$/i.test(t.localName) ? t.localName : '*') + ':nth-child(' + i + ')');
+    }
+    return null;
+  }
+  // the element a thread is on: the one with the ordinal when the page's script has not made the rest (yet)
+  function find(m) {
+    var t = only(m.at), x = null;
+    if (t && m.a) try { x = t.querySelector(':scope > ' + m.a); } catch (e) { }
+    return x || t;
+  }
+  // like a browser's inspector: the element under the pointer (hov), or the
+  // one up steps around it (the arrow keys)
+  var hov = null, up = 0;
+  function under(e) { var t = e.target; return t && t.nodeType === 1 && !(layer && layer.contains(t)) ? t : null; }
+  function cur() {
+    for (var t = hov, i = 0; t && i < up && t.parentElement; i++) t = t.parentElement;
+    return t && t.isConnected && anchor(t) ? t : null;
+  }
+  // as an inspector names it: tag#id or tag.class
+  function name(t) {
+    var cls = (t.getAttribute('class') || '').trim().split(/\s+/)[0]; // svg's className is no string
+    return t.localName + (t.id ? '#' + t.id : cls ? '.' + cls : '');
   }
   function place(el, r) { el.style.left = r.left + 'px'; el.style.top = r.top + 'px'; el.style.width = r.width + 'px'; el.style.height = r.height + 'px'; }
-  function hover(e) {
-    var t = picking && target(e);
-    if (!t) return;
+  function show() {
+    var t = picking && cur();
+    if (!t) { if (box) box.style.display = 'none'; return; }
     ensure();
-    var r = t.getBoundingClientRect(), cls = typeof t.className === 'string' && t.className.trim().split(/\s+/)[0];
+    var r = t.getBoundingClientRect();
     place(box, r);
     box.style.display = 'block';
-    box.firstChild.textContent = t.tagName.toLowerCase() + (t.id ? '#' + t.id : cls ? '.' + cls : '');
+    box.firstChild.textContent = name(t);
     box.firstChild.style.bottom = r.top < 22 ? 'auto' : '100%'; box.firstChild.style.top = r.top < 22 ? '100%' : 'auto';
   }
+  function hover(e) {
+    var t = picking && under(e);
+    if (!t) return;
+    if (t !== hov) { hov = t; up = 0; }
+    show();
+  }
+  // the element around the one outlined, or back toward the one under the pointer
+  function climb(d) {
+    if (d > 0 ? cur() && cur().parentElement : up > 0) { up += d; show(); }
+  }
   function words(t) {
-    var s = (t.innerText || t.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!s) s = t.getAttribute('aria-label') || t.getAttribute('alt') || t.getAttribute('title') || '<' + t.tagName.toLowerCase() + '>';
+    var s = typeof t.innerText === 'string' ? t.innerText : '';
+    if (!s) { // svg: its texts, apart
+      for (var w = D.createTreeWalker(t, 4), x = [], n; (n = w.nextNode()) && x.length < 200;) x.push(n.data);
+      s = x.join(' ');
+    }
+    s = s.replace(/\s+/g, ' ').trim();
+    if (!s) s = t.getAttribute('aria-label') || t.getAttribute('alt') || t.getAttribute('title') || '<' + name(t) + '>';
     return s.slice(0, 1000);
   }
   var cursor = null; // the page's own cursor on <html>, while picking sets its own
   function stop(on) {
     if (on && !picking) { cursor = D.documentElement.style.cursor; D.documentElement.style.cursor = 'crosshair'; }
     else if (!on && picking) D.documentElement.style.cursor = cursor || '';
-    picking = on;
+    picking = on; hov = null; up = 0;
     if (box) box.style.display = 'none';
   }
   // first in line: this runs before the page's scripts, so while picking the page never sees the click
@@ -69,10 +111,13 @@
       if (!picking) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (k !== 'click') return;
-      var t = target(e);
+      var t = under(e);
+      if (t !== hov) { hov = t; up = 0; } // a tap: no pointer went over it first
+      t = cur();
       if (!t) return;
+      var p = anchor(t);
       stop(false);
-      send({ t: 'picked', v: V, at: +t.getAttribute(AT), quote: words(t) });
+      send({ t: 'picked', v: V, at: p.at, a: p.a, quote: words(t) });
     }, true);
   });
   // a tap: the page doesn't see it either, and the page still scrolls
@@ -81,7 +126,9 @@
   });
   W.addEventListener('pointermove', hover, true);
   W.addEventListener('keydown', function (e) {
-    if (picking && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); stop(false); send({ t: 'cancel' }); }
+    if (!picking) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); stop(false); send({ t: 'cancel' }); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); climb(e.key === 'ArrowUp' ? 1 : -1); }
   }, true);
 
   // the marks: a box on each element with threads, and a badge to open them.
@@ -109,7 +156,7 @@
     if (shown.length) ensure();
     shown.forEach(function (x) {
       // not on an element hidden in place (a deck's other slides): its badge would take the clicks there
-      var t = only(x.m.at), r = t && t.getBoundingClientRect();
+      var t = find(x.m), r = t && t.getBoundingClientRect();
       var on = !!(r && (r.width || r.height)) && (!t.checkVisibility || t.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
       if (on) place(x.box, r);
       if (x.box.style.display !== (on ? 'block' : 'none')) x.box.style.display = on ? 'block' : 'none';
@@ -124,9 +171,10 @@
     var m = e.data;
     if (e.source !== P || !m || m.__vitrine_pick !== 1) return;
     if (m.t === 'pick') stop(!!m.on);
+    else if (m.t === 'climb') climb(m.d > 0 ? 1 : -1);
     else if (m.t === 'marks' && Array.isArray(m.marks)) { marks = m.marks; build(); }
     else if (m.t === 'reveal') {
-      var t = only(m.at);
+      var t = find(m);
       if (t) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   });
