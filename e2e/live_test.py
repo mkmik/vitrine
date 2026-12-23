@@ -593,21 +593,26 @@ with sync_playwright() as p:
             last = "[...document.querySelectorAll('.embed')].pop()"
             check(wait_for(lambda: f.evaluate("parseInt(%s.querySelector('iframe').style.height)" % last) > 300), eng.name + ": an embed is as tall as its content")
             check(f.evaluate("getComputedStyle(%s.querySelector('pre')).display" % last) == "none", eng.name + ": an embed's source is hidden")
-            # one that takes the focus itself (focus(), a label's click) doesn't get
-            # the keys typed in the document, with the pointer resting on it
-            tool("update", id=aid, ops=[{"op": "insert", "at": "end", "markdown":
-                "```embed\n<label id=s%s for=si>.</label><input id=si><script>setInterval(function () "
-                "{ si.focus(); document.getElementById('s%s').click(); }, 150)</script>\n```" % (k, k)}])
-            s = lambda: next((c for c in f.child_frames if c.evaluate("!!document.getElementById('s%s')" % k)), None)
-            ok = wait_for(s)
+            # one that takes the focus itself (focus(), a label's click) when the pointer
+            # comes to rest on it gets it taken back: the keys go to the document.
+            # In a document of its own: one that grabs it on a timer would take keys typed in the meantime
+            sid = tool("create", title="steal " + eng.name, live=True, markdown="Typed here\n\n```embed\n"
+                "<label id=lb for=si>.</label><input id=si><div style=\"height:200px\"></div><script>var n = 0;"
+                "addEventListener('mousemove', function () { n++; si.focus(); lb.click(); })</script>\n```\n")["result"]["id"]
+            pg.goto(BASE + "/a/" + sid)
+            g = editor(pg)
+            s = lambda: next((c for c in g.child_frames if c.evaluate("!!window.si")), None)
+            ok = g and wait_for(s)
             check(bool(ok), eng.name + ": a self-focusing embed runs")
             if ok:
-                caret(f, "From the agent in " + eng.name)
-                b = f.locator(".embed iframe").last.bounding_box()
-                pg.mouse.move(b["x"] + 20, b["y"] + 10)
-                pg.wait_for_timeout(400)
+                caret(g, "Typed here")
+                b = g.locator(".embed iframe").bounding_box()
+                pg.mouse.move(b["x"] + 20, b["y"] + 20)
+                pg.mouse.move(b["x"] + 30, b["y"] + 30)
+                pg.wait_for_timeout(300)
                 pg.keyboard.type(" kept", delay=60)
-                check(wait_for(lambda: "From the agent in %s kept" % eng.name in server_md()) and s().evaluate("si.value") == "",
-                      eng.name + ": an embed can't take the focus: %r, it got %r" % (server_md()[-120:], s().evaluate("si.value")))
+                got = lambda: (s().evaluate("[n, si.value]"))
+                check(wait_for(lambda: "Typed here kept" in tool("read", id=sid)["document"]) and got()[0] > 0 and got()[1] == "",
+                      eng.name + ": an embed can't take the focus: tries, keys %r" % (got(),))
         br.close()
 print("FAILS:", fails)
