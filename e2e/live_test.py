@@ -559,7 +559,7 @@ with sync_playwright() as p:
     b.close()
 
     # every engine: typing and someone else's change
-    for eng in (p.firefox, p.webkit):
+    for eng in (p.chromium, p.firefox, p.webkit):
         br = eng.launch()
         pg = br.new_context(viewport={"width": 1200, "height": 900}).new_page()
         pump[:] = [pg]
@@ -572,5 +572,42 @@ with sync_playwright() as p:
             check(wait_for(lambda: "The end " + eng.name in server_md()), eng.name + ": typing is saved: %r" % server_md()[-200:])
             tool("update", id=aid, ops=[{"op": "insert", "markdown": "From the agent in " + eng.name, "at": "end"}])
             check(wait_for(lambda: "From the agent in " + eng.name in text(f)), eng.name + ": an agent's edit appears")
+            # an embed: its HTML runs in a frame of its own, hardened as pages are, as tall as it is
+            k = "k" + eng.name  # this engine's own: the document keeps the last engine's
+            tool("update", id=aid, ops=[{"op": "insert", "at": "end", "markdown":
+                "```embed\n<button id=%s onclick=\"this.textContent++\">0</button><div style=\"height:300px\"></div>"
+                "<i id=rtc></i><script>rtc.textContent = typeof RTCPeerConnection</script>\n```" % k}])
+            def fr():
+                for c in f.child_frames:
+                    try:
+                        if c.evaluate("!!document.getElementById(%r)" % k):
+                            return c
+                    except Exception:
+                        pass
+            w = lambda: fr() and fr().evaluate("document.getElementById(%r).textContent" % k)
+            check(wait_for(lambda: w() == "0"), eng.name + ": an embed runs")
+            if w() == "0":
+                fr().click("#" + k)
+                check(wait_for(lambda: w() == "1"), eng.name + ": an embed takes clicks")
+                check(fr().evaluate("rtc.textContent") == "undefined", eng.name + ": an embed has no WebRTC")
+            last = "[...document.querySelectorAll('.embed')].pop()"
+            check(wait_for(lambda: f.evaluate("parseInt(%s.querySelector('iframe').style.height)" % last) > 300), eng.name + ": an embed is as tall as its content")
+            check(f.evaluate("getComputedStyle(%s.querySelector('pre')).display" % last) == "none", eng.name + ": an embed's source is hidden")
+            # one that takes the focus itself (focus(), a label's click) doesn't get
+            # the keys typed in the document, with the pointer resting on it
+            tool("update", id=aid, ops=[{"op": "insert", "at": "end", "markdown":
+                "```embed\n<label id=s%s for=si>.</label><input id=si><script>setInterval(function () "
+                "{ si.focus(); document.getElementById('s%s').click(); }, 150)</script>\n```" % (k, k)}])
+            s = lambda: next((c for c in f.child_frames if c.evaluate("!!document.getElementById('s%s')" % k)), None)
+            ok = wait_for(s)
+            check(bool(ok), eng.name + ": a self-focusing embed runs")
+            if ok:
+                caret(f, "From the agent in " + eng.name)
+                b = f.locator(".embed iframe").last.bounding_box()
+                pg.mouse.move(b["x"] + 20, b["y"] + 10)
+                pg.wait_for_timeout(400)
+                pg.keyboard.type(" kept", delay=60)
+                check(wait_for(lambda: "From the agent in %s kept" % eng.name in server_md()) and s().evaluate("si.value") == "",
+                      eng.name + ": an embed can't take the focus: %r, it got %r" % (server_md()[-120:], s().evaluate("si.value")))
         br.close()
 print("FAILS:", fails)

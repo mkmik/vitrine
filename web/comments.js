@@ -370,10 +370,11 @@
         p.el.style.top = p.top + 'px'; p.el.style.left = (innerWidth - 42 + scrollX) + 'px';
       });
       if (sheet) return;
-      var items = C.shown.map(function (t) { return { el: cards.get(t.root.id).el, r: t.range || t.at, id: t.root.id }; });
+      var items = C.shown.map(function (t) { return { el: cards.get(t.root.id).el, r: t.range, at: t.at, id: t.root.id }; });
       if (C.draft) items.push({ el: draftCard, r: C.draft.range, id: 'draft' });
       items.forEach(function (it) {
         var v = y(it.r);
+        if (v === null) v = y(it.at); // its words hidden or gone: beside where they are
         it.y = v === null ? top0 : v; // nowhere to be seen: at the top
         it.h = it.el.offsetHeight;
       });

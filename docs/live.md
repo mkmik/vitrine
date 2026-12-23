@@ -209,10 +209,92 @@ documents out and reads them back.
 
 Supported: headings, paragraphs, bold, italic, strikethrough, inline code,
 links, quotes, bullet / numbered / task lists (nested), code blocks with a
-language, dividers, and a placeholder block (`<?pending what goes here?>`)
+language, dividers, embeds and mermaid diagrams (below), and a placeholder block (`<?pending what goes here?>`)
 that shows people an agent is writing there. Not supported, so converted
 when a markdown document comes in: a table becomes a paragraph per row, an
 image a link to it, raw HTML plain text.
+
+## Embeds
+
+A code block whose language is `embed` is HTML that runs in the document: a
+chart, a calculator, a small game an agent wrote. In markdown it is a plain
+fenced block (` ```embed `), so nothing about the document's model,
+operations or versions changes; only the editor shows it differently.
+
+The editor (`embedView` in `web/live.js`) draws the widget, and the code
+below it only while the cursor is in the block (and the editor, not the
+widget, has the focus) or after the `</>` button (always shown on touch
+screens). The arrow keys step into the code, which the browser's own caret
+would pass by while it is hidden, and past an embed that starts or ends the
+document they make a paragraph there, as a click below a last embed does.
+Backspace and Delete (every key the base keymap binds to them) don't join
+words into an embed's code or its code into words: they step into or out of
+it, and take only an empty paragraph beside it.
+The toolbar's ⧉ button makes the current block one. An embed in a list item
+shows as code. One pasted or dropped in stays an embed only if it was
+copied, cut or dragged in this editor: HTML copied from another page can
+hold one, unseen, that would run for every reader; it comes in as code. Words in an embed's code can't be commented on, nor a
+selection across one (the model's blocks decide, so with `?embeds=0` too):
+the code hides when the comment box takes the focus, and would be in the
+quote. A thread on words that became an embed's code
+shows beside the widget.
+
+A `mermaid` block is drawn the same way, as a diagram (the editor wraps it in
+HTML that loads mermaid from jsdelivr, so that CDN must be in the allowlist).
+
+The HTML runs in a frame of `/c/embed`, a fixed page that holds nothing: it
+asks the editor for its HTML, writes it into itself, and posts back its
+height (at most 4000px; a change that only follows the frame's own height,
+as content sized by the window does, is left out). That page has the CSP of
+pages (inline scripts, the CDN allowlist, no other network) and a sandbox of
+its own, so an embed can't reach the editor or the document, nor another
+embed's code (it can post it messages, as any frame can, which only that
+embed's own code would act on).
+It also has the pages' hardening (`harden.js`): the page writes it first, on
+its own, so the embed's HTML goes through its `document.write` (no frames, no
+declarative shadow roots) and WebRTC is gone before the embed's code runs.
+The editor passes its links to the shell, as its own, only while the
+reader's focus is in the frame: they pressed in it or tabbed into it (the
+shell counts a click or key anywhere in the tab as the reader's). The press
+is the embed page's word: with each frame's HTML the editor sends a random
+key, and the page, before it writes the embed's code, listens for the
+browser's own `pointerdown` (first, so the code can't stop it) and posts the
+key back; the key stays in that listener, so the code can't post it. An
+embed takes the focus only on the reader's press in it: the page also writes
+a gate on `focus()`, `select()`, `showModal()` and `window.focus()` before
+its code, letting them through only during a real press in the frame, or
+once it has the focus. If one takes it anyway (a label's `click()` moves the
+focus too), the editor takes it back (for the editor, a comment box or the
+link field) unless the reader pressed in it or tabbed to it; any press, key
+or focus in the editor ends that. Embeds run once the
+server's copy of the document is in (or after 3 seconds, if not connected), so one this
+browser kept from an earlier visit, since removed or fixed, doesn't run first. The page is asked for each time (a 304 until the server restarts,
+which may bring a new CSP). Forms work as in pages: the editor's sandbox allows them,
+`form-action` stays `'none'`, so a submit handler runs and the submission
+goes nowhere; downloads too (as in pages, of `blob:` and `data:` URLs the
+embed made). The editor's own CSP lets it frame `/c/embed` and nothing
+else. The page has no `frame-ancestors`: the editor is a sandboxed frame, an
+opaque origin that no source matches.
+
+Typing in the code redraws the widget 0.6 seconds after the last key, in a
+new frame (a new `src` would add to the tab's history), so the widget's
+state starts over; if the editor had the focus, a `focus()` in the new
+widget doesn't keep it. Saved versions show an embed as its code (and a
+mermaid block as a diagram, as any markdown document does).
+
+An embed shares the editor's thread (browsers run frames of one site
+together), so one that never yields freezes the document, and in Firefox and
+Safari the whole tab. Reloading runs it again. `?embeds=0` on the document's
+link (`/a/<id>?embeds=0`, in a new tab once the stuck one is closed) shows
+every embed as code, to fix or delete the block (the shell keeps it while
+moving between versions; Copy link gives the plain link); an agent can also fix it
+with `update`, or a version be restored.
+
+`read` shows a block's `</b>` as `<\/b>` (the blocks are `<b>` elements), and
+one backslash more on what already has some; so does all else that shows
+agents a live document's markdown (`update`'s results and errors, a saved
+version). `update`, `rewrite` and `create` (live) take one off, so what an
+agent copies from there goes back as it was.
 
 ## Agents
 

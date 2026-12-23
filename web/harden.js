@@ -59,6 +59,7 @@
   var FRAMETAIL = rx('<(?=(' + prefixesOf(NAMES) + ')?$)', 'i');
   var HINT = rx('(^|\\s)(dns-prefetch|preconnect|prefetch|prerender)(\\s|$)', 'i');
   var JSURL = rx('^\\s*javascript:', 'i');
+  var LOCALURL = rx('^\\s*(blob|data):', 'i');
   var SEL = 'iframe,frame,frameset,object,embed,portal,fencedframe,link[rel]';
   var shadows = [];
   function bad(el) {
@@ -270,6 +271,8 @@
     if (!a) return;
     var href = apply(getAttr, a, ['href']);
     if (!href || href.charAt(0) === '#' || re(JSURL, href)) return;
+    // a download of what the page made itself: the browser saves it (allow-downloads), no network
+    if (apply(getAttr, a, ['download']) !== null && re(LOCALURL, href)) return;
     e.preventDefault();
     openOut(a.href);
   });

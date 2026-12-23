@@ -2,8 +2,9 @@
 
 # vitrine
 
-Self-hosted artifact server. Agents create, read and iterate on single-file
-HTML pages and markdown documents over MCP. People open a stable link that
+Self-hosted artifact server. Agents create, read and iterate on live
+documents (edited together, with interactive HTML embeds), single-file HTML
+pages and markdown documents over MCP. People open a stable link that
 live reloads, can be shared, keeps history, and gives pages a runtime
 compatible with Claude artifacts (`await claude.use("db" | "room" | "sample" | "user")`).
 

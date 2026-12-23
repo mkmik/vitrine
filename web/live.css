@@ -73,3 +73,16 @@
 .rsel { border-radius: 2px; }
 
 @media print { .lbar, .rcaret, .md .lm-check { display: none; } }
+
+/* embeds: a code block in "embed" runs as HTML (embedView) */
+.md .embed { position: relative; margin: 0 0 1em; }
+.md .embed-box { position: relative; }
+.md .embed iframe { display: block; width: 100%; border: 0; border-radius: 6px; background: transparent; }
+.md .embed pre { display: none; margin: 6px 0 0; }
+/* open: the cursor is in it, while the editor has the focus (not the widget's frame) */
+.md:focus .embed.open pre, .md .embed.show pre { display: block; }
+.md .embed-src { position: absolute; top: 4px; right: 4px; z-index: 1; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--bg); color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; opacity: 0; }
+.md .embed:hover .embed-src, .md:focus .embed.open .embed-src, .md .embed.show .embed-src { opacity: 1; }
+@media (hover: none) { .md .embed-src { opacity: 1; } }
+.md:focus .embed.open { outline: 1px dashed var(--line); outline-offset: 4px; border-radius: 6px; }

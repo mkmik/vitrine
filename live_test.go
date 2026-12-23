@@ -2631,3 +2631,60 @@ func TestLiveUpdateReplaceKeeps(t *testing.T) {
 		}
 	})
 }
+
+// an embed's </b> comes out of read as <\/b>; what an agent copies back from
+// there means </b>, in update and in rewrite
+func TestLiveEmbedEscapedB(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, u := liveServer(t, st)
+		p := &Principal{User: u, Label: "agent:Claude"}
+		out, _, isErr := call(t, s, p, "create", map[string]any{"title": "E", "live": true, "markdown": "```embed\n<b>1</b>\n```\n"})
+		if isErr {
+			t.Fatalf("create: %v", out)
+		}
+		id := out["id"].(string)
+		_, doc, _ := call(t, s, p, "read", map[string]any{"id": id})
+		ids, hs := blockIDs(doc)
+		if !strings.Contains(doc, `<b>1<\/b>`) || len(ids) != 1 {
+			t.Fatalf("read:\n%s", doc)
+		}
+		if out, _, isErr := call(t, s, p, "update", map[string]any{"id": id, "ops": []map[string]any{
+			{"op": "replace", "block": ids[0], "if_hash": hs[0], "markdown": "```embed\n<b>2<\\/b> <b>x<\\/b>\n```"},
+			{"op": "replace", "find": "<b>x<\\/b>", "with": "<b>3<\\/b>"},
+		}}); isErr {
+			t.Fatalf("update: %v", out)
+		}
+		if md, _ := s.liveMarkdown(id); md != "```embed\n<b>2</b> <b>3</b>\n```\n" {
+			t.Fatalf("after update: %q", md)
+		}
+		out, _, _ = call(t, s, p, "read", map[string]any{"id": id})
+		if out, _, isErr := call(t, s, p, "rewrite", map[string]any{"id": id, "base_version": out["rev"], "markdown": "```embed\n<b>4<\\/b>\n```\n"}); isErr {
+			t.Fatalf("rewrite: %v", out)
+		}
+		if md, _ := s.liveMarkdown(id); md != "```embed\n<b>4</b>\n```\n" {
+			t.Fatalf("after rewrite: %q", md)
+		}
+		// a real <\/b> (a regex in a script) is written <\\/b>, and comes out of read so, and back
+		out, _, _ = call(t, s, p, "read", map[string]any{"id": id})
+		call(t, s, p, "rewrite", map[string]any{"id": id, "base_version": out["rev"], "markdown": "```embed\n<B>5</B><script>/<\\\\/b>/</script>\n```\n"})
+		_, doc, _ = call(t, s, p, "read", map[string]any{"id": id})
+		if !strings.Contains(doc, `<B>5<\/B><script>/<\\/b>/</script>`) {
+			t.Fatalf("read:\n%s", doc)
+		}
+		ids, hs = blockIDs(doc)
+		body := doc[strings.Index(doc, "```embed") : strings.LastIndex(doc, "```")+3]
+		if out, _, isErr := call(t, s, p, "update", map[string]any{"id": id, "ops": []map[string]any{
+			{"op": "replace", "block": ids[0], "if_hash": hs[0], "markdown": strings.Replace(body, "5", "6", 1)},
+		}}); isErr {
+			t.Fatalf("update: %v", out)
+		}
+		if md, _ := s.liveMarkdown(id); md != "```embed\n<B>6</B><script>/<\\/b>/</script>\n```\n" {
+			t.Fatalf("after a copied block: %q", md)
+		}
+		// and create, for a document copied from a read
+		out, _, _ = call(t, s, p, "create", map[string]any{"title": "F", "live": true, "markdown": "```embed\n<b>7<\\/b>\n```\n"})
+		if md, _ := s.liveMarkdown(out["id"].(string)); md != "```embed\n<b>7</b>\n```\n" {
+			t.Fatalf("create: %q", md)
+		}
+	})
+}

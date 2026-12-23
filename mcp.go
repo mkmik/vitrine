@@ -37,10 +37,11 @@ type rpcErr struct {
 	Message string `json:"message"`
 }
 
-const serverInstructions = `vitrine hosts artifacts at stable links: single-file HTML pages (explainers, diagrams, prototypes, interactive apps) and markdown documents (specs, PRDs, notes, reports), which vitrine renders itself.
-Create one with create (pass html for a page, markdown for a document) and give the user the link. To iterate, use edit (exact find-and-replace) or rewrite (whole page), always passing base_version = the version you last saw; open views reload by themselves. When the user pastes a link, call read first.
-A live document (create with live: true) is one people edit together in the browser as it changes; agents change it with update, which needs no base_version. Call guide with topic live before editing one.
-Pages can keep shared data (db: a last-writer-wins document store; for counters or co-editing, one document per writer, merged on read), see who else is here (room), call a model (sample) and know the viewer (user) through await claude.use(name), the same API as Claude artifacts. Call guide before writing a page that uses them.`
+const serverInstructions = `vitrine hosts artifacts at stable links. Pick the kind by what you make:
+- Live document (create with markdown and live: true): the default for anything people read: explainers, design docs, specs, plans, reports, notes. People edit it and comment on it together while you change it with update, and an ` + "```embed" + ` code block is a small interactive HTML widget (a simulation, a chart with sliders, a diagram to click through) right where the text needs it. Prefer it to a page whenever words carry the content: text and comments stay put across edits, which a page's script-drawn layout can't promise. Call guide with topic live first.
+- HTML page (create with html): when the whole thing is one app, tool, game, dashboard or slide deck, or needs shared data (db), presence (room), a model (sample) or the viewer (user) through await claude.use(name), the same API as Claude artifacts. Call guide first for those.
+- Markdown document (markdown without live): only to host markdown written elsewhere as it is (a README, an exported report); no editing in the browser, no embeds.
+Give the user the link. Change pages and markdown documents with edit (exact find-and-replace) or rewrite, passing base_version = the version you last saw; open views reload by themselves. When the user pastes a link, call read first.`
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.bearer(r)
@@ -237,17 +238,17 @@ var readOnly = map[string]any{"readOnlyHint": true}
 func toolDefs() []map[string]any {
 	idArg := str("Artifact id, or any link to it (a pasted URL works).")
 	return []map[string]any{
-		{"name": "guide", "description": "Runtime docs for artifact pages: page rules, the CDN allowlist, and the db / room / sample / user capabilities behind await claude.use(name), with patterns. Call before writing a page that keeps data, shows other viewers, or calls a model.",
+		{"name": "guide", "description": "How to write each kind of artifact: live documents and their embeds (topic live), page rules and the CDN allowlist, and the db / room / sample / user capabilities behind await claude.use(name), with patterns. Call before writing a live document or a page that keeps data, shows other viewers, or calls a model.",
 			"inputSchema": schema(map[string]any{"topic": map[string]any{"type": "string", "enum": []string{"overview", "markdown", "live", "page", "db", "room", "sample", "user", "patterns", "all"}, "description": "Default overview."}}),
 			"annotations": readOnly},
-		{"name": "create", "description": "Create a new artifact. Pass exactly one of: html (one self-contained HTML page) or markdown (a document: GitHub-flavored markdown with tables, task lists, footnotes and ```mermaid diagrams, rendered by vitrine). Returns its stable link (give it to the user) and version 1. HTML pages can use shared storage, presence and AI through claude.use(): call guide first for those; their scripts and styles load only from the CDN allowlist. Prefer markdown for writing that people read and keep (specs, plans, notes, reports).",
+		{"name": "create", "description": "Create a new artifact; returns its stable link (give it to the user) and version 1. Three kinds: (1) Live document, markdown with live: true: the default for writing people read (explainers, design docs, specs, plans, reports). People edit and comment on it together, and ```embed code blocks run small interactive HTML widgets inside it (guide topic live). (2) Page, html: one self-contained page, for an app, game, dashboard or deck, or one that uses shared storage, presence or AI through claude.use() (call guide first; scripts and styles load only from the CDN allowlist). (3) Markdown document, markdown without live: hosts markdown written elsewhere as it is (GFM, tables, footnotes, ```mermaid); no editing in the browser, no embeds.",
 			"inputSchema": schema(map[string]any{
 				"title":        str("Short title. For markdown it defaults to the first # heading."),
 				"html":         str("The complete HTML document (for a page)."),
-				"markdown":     str("The complete markdown text (for a document)."),
+				"markdown":     str("The complete markdown text (for a document; add live: true for a live one)."),
 				"description":  str("Optional one-line description, used in listings and search."),
 				"capabilities": map[string]any{"type": "object", "description": `HTML pages only. Optional declaration, e.g. {"db":{},"user":{"scopes":["profile"]},"room":{},"sample":{}}. See guide.`},
-				"live":         map[string]any{"type": "boolean", "description": "With markdown: make a live document, which people edit together in the browser and you change with update. Only when the user asks for a live document (or one to edit together); otherwise a document is markdown. See guide topic live."},
+				"live":         map[string]any{"type": "boolean", "description": "With markdown: a live document, the default for new writing: people edit and comment on it together, you change it with update, and ```embed blocks run interactive HTML. Leave it out only to host markdown made elsewhere as it is. See guide topic live."},
 			})},
 		{"name": "read", "description": "Read an artifact: its kind (html, markdown or live), the content of its head (or a given version), the head version, title and capabilities. Call this when the user pastes a link, and before editing an artifact you did not just write. A live document comes as blocks with ids and hashes, as it is this moment (rev); the options below apply to live documents only.",
 			"inputSchema": schema(map[string]any{"id": idArg, "version": num("Optional version; default the head (for a live document: as it is now)."),
@@ -395,6 +396,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 				return toolError("invalid_argument", "a live document starts from markdown", nil)
 			}
 			kind = kindLive
+			text = unescapeB(text) // as update and rewrite, for markdown copied from a read
 		}
 		art, warnings, err := s.opCreate(p, kind, deref(a.Title), deref(a.Description), text, a.Capabilities)
 		if err != nil {
@@ -452,6 +454,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		out["version"] = shown
 		out["access"] = levelName(acc.Level)
 		if art.Kind == kindLive {
+			html = escapeB(html) // as read shows it now (escapeB)
 			out["note"] = fmt.Sprintf("This is version %d, a saved copy of a live document. To change the document, read it without a version: update works on it as it is now, and rewrite takes base_version = the rev that read gives.", shown)
 		} else if shown != art.Head {
 			out["note"] = fmt.Sprintf("This is version %d; the head is %d. Edits must use base_version %d.", shown, art.Head, art.Head)
