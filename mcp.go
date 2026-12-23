@@ -41,7 +41,7 @@ const serverInstructions = `vitrine hosts artifacts at stable links. Pick the ki
 - Live document (create with markdown and live: true): the default for anything people read: explainers, design docs, specs, plans, reports, notes. People edit it and comment on it together while you change it with update, and an ` + "```embed" + ` code block is a small interactive HTML widget (a simulation, a chart with sliders, a diagram to click through) right where the text needs it. Prefer it to a page whenever words carry the content: text and comments stay put across edits, which a page's script-drawn layout can't promise. Call guide with topic live first.
 - HTML page (create with html): when the whole thing is one app, tool, game, dashboard or slide deck, or needs shared data (db), presence (room), a model (sample) or the viewer (user) through await claude.use(name), the same API as Claude artifacts. Call guide first for those.
 - Markdown document (markdown without live): only to host markdown written elsewhere as it is (a README, an exported report); no editing in the browser, no embeds.
-Give the user the link. Change pages and markdown documents with edit (exact find-and-replace) or rewrite, passing base_version = the version you last saw; open views reload by themselves. When the user pastes a link, call read first.`
+Give the user the link. Change pages and markdown documents with edit (exact find-and-replace) or rewrite, passing base_version = the version you last saw; open views reload by themselves. When the content is already a file on disk, call upload rather than writing it out again. When the user pastes a link, call read first.`
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.bearer(r)
@@ -241,7 +241,7 @@ func toolDefs() []map[string]any {
 		{"name": "guide", "description": "How to write each kind of artifact: live documents and their embeds (topic live), page rules and the CDN allowlist, and the db / room / sample / user capabilities behind await claude.use(name), with patterns. Call before writing a live document or a page that keeps data, shows other viewers, or calls a model.",
 			"inputSchema": schema(map[string]any{"topic": map[string]any{"type": "string", "enum": []string{"overview", "markdown", "live", "page", "db", "room", "sample", "user", "patterns", "all"}, "description": "Default overview."}}),
 			"annotations": readOnly},
-		{"name": "create", "description": "Create a new artifact; returns its stable link (give it to the user) and version 1. Three kinds: (1) Live document, markdown with live: true: the default for writing people read (explainers, design docs, specs, plans, reports). People edit and comment on it together, and ```embed code blocks run small interactive HTML widgets inside it (guide topic live). (2) Page, html: one self-contained page, for an app, game, dashboard or deck, or one that uses shared storage, presence or AI through claude.use() (call guide first; scripts and styles load only from the CDN allowlist). (3) Markdown document, markdown without live: hosts markdown written elsewhere as it is (GFM, tables, footnotes, ```mermaid); no editing in the browser, no embeds.",
+		{"name": "create", "description": "Create a new artifact; returns its stable link (give it to the user) and version 1. If the content is already a file on disk, use upload instead. Three kinds: (1) Live document, markdown with live: true: the default for writing people read (explainers, design docs, specs, plans, reports). People edit and comment on it together, and ```embed code blocks run small interactive HTML widgets inside it (guide topic live). (2) Page, html: one self-contained page, for an app, game, dashboard or deck, or one that uses shared storage, presence or AI through claude.use() (call guide first; scripts and styles load only from the CDN allowlist). (3) Markdown document, markdown without live: hosts markdown written elsewhere as it is (GFM, tables, footnotes, ```mermaid); no editing in the browser, no embeds.",
 			"inputSchema": schema(map[string]any{
 				"title":        str("Short title. For markdown it defaults to the first # heading."),
 				"html":         str("The complete HTML document (for a page)."),
@@ -286,8 +286,17 @@ func toolDefs() []map[string]any {
 				"edits": map[string]any{"type": "array", "items": schema(map[string]any{"old_text": str("Exact text to replace."), "new_text": str("Replacement (may be empty).")}, "old_text", "new_text")},
 				"title": str("Optional new title."),
 			}, "id", "base_version", "edits")},
-		{"name": "rewrite", "description": "Replace an artifact's whole content, creating a new version; open views reload. Pass html for an html artifact or markdown for a markdown or live one (the kind cannot change). base_version must be the head you last saw; for a live document, the rev of your read.",
+		{"name": "rewrite", "description": "Replace an artifact's whole content, creating a new version; open views reload. Pass html for an html artifact or markdown for a markdown or live one (the kind cannot change). base_version must be the head you last saw; for a live document, the rev of your read. If the new content is already a file on disk, use upload instead.",
 			"inputSchema": schema(map[string]any{"id": idArg, "base_version": num("The head you last saw."), "html": str("The complete new HTML (html artifacts)."), "markdown": str("The complete new markdown (markdown artifacts)."), "title": str("Optional new title."), "description": str("Optional new description.")}, "id", "base_version")},
+		{"name": "upload", "description": "Create an artifact, or replace one's whole content, from a file on disk, without writing the content out: use it instead of create or rewrite when the content is already a file, or is large, and you can run shell commands. Returns a curl command that works once, within 10 minutes; run it with the file's path, and it prints what create or rewrite returns.",
+			"inputSchema": schema(map[string]any{
+				"kind":         map[string]any{"type": "string", "enum": []string{kindHTML, kindMarkdown, kindLive}, "description": "New artifact: what the file holds; the kinds of create (live: markdown, as a live document)."},
+				"id":           str("New version: the artifact id, or any link to it. Leave it out for a new artifact."),
+				"base_version": num("New version: the head you last saw; for a live document, the rev of your read."),
+				"title":        str("Title. Required for a new html page; for a new document it defaults to the first # heading."),
+				"description":  str("Optional one-line description."),
+				"capabilities": map[string]any{"type": "object", "description": "New html page only: as in create."},
+			})},
 		{"name": "list", "description": "List artifacts you own or that are shared with you, newest first.",
 			"inputSchema": schema(map[string]any{"limit": num("Default 30, max 200."), "before": num("Pagination: updated_at of the last item seen.")}),
 			"annotations": readOnly},
@@ -347,6 +356,7 @@ type toolArgs struct {
 	Data         map[string]any  `json:"data"`
 	Confirm      string          `json:"confirm"`
 	Live         bool            `json:"live"`
+	Kind         string          `json:"kind"`
 	Ops          []UpdateOp      `json:"ops"`
 	liveReadArgs
 }
@@ -516,6 +526,8 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		}
 		s.warnDropped(art, out)
 		return textResult(out)
+	case "upload":
+		return s.toolUpload(p, a)
 	case "list", "search":
 		lim := a.Limit
 		if lim == 0 {
@@ -682,7 +694,11 @@ func (s *Server) apiTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tool := r.PathValue("tool")
-	res := s.callTool(p, nil, tool, args)
+	writeToolResult(w, tool, s.callTool(p, nil, tool, args))
+}
+
+// writeToolResult answers a plain HTTP call with a tool's result as JSON.
+func writeToolResult(w http.ResponseWriter, tool string, res *toolResult) {
 	code := 200
 	if res.IsError {
 		code = 400

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -35,6 +36,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	mcpSessions map[string]*mcpSession
+	uploads     map[string]*pendingUpload // by token hash
 	limiters    map[string]*bucket
 	sampleBusy  map[string]int
 
@@ -49,7 +51,7 @@ func newServer(cfg *Config, st *Store) (*Server, error) {
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 30 * 24 * time.Hour
 	}
-	s := &Server{cfg: cfg, st: st, base: b, mcpSessions: map[string]*mcpSession{}, limiters: map[string]*bucket{}, sampleBusy: map[string]int{}}
+	s := &Server{cfg: cfg, st: st, base: b, mcpSessions: map[string]*mcpSession{}, uploads: map[string]*pendingUpload{}, limiters: map[string]*bucket{}, sampleBusy: map[string]int{}}
 	st.requireSignIn, st.noPublic = cfg.RequireSignIn, cfg.NoPublicSharing
 	s.hub = newHub(s)
 	s.live.docs, s.live.loading = map[string]*liveDoc{}, map[string]chan struct{}{}
@@ -71,6 +73,7 @@ func (s *Server) gcLoop() {
 				delete(s.mcpSessions, k)
 			}
 		}
+		maps.DeleteFunc(s.uploads, func(_ string, up *pendingUpload) bool { return time.Now().After(up.expires) })
 		for k, b := range s.limiters {
 			if time.Since(b.last) > time.Hour {
 				delete(s.limiters, k)
@@ -149,6 +152,7 @@ func (s *Server) routes() http.Handler {
 	// agent REST API: the MCP tools over plain HTTP, bearer token
 	mux.HandleFunc("POST /api/v1/tools/{tool}", s.apiTool)
 	mux.HandleFunc("GET /api/v1/tools", s.apiToolList)
+	mux.HandleFunc("POST /api/v1/upload", s.apiUpload) // the file of an upload tool call, with its one-time token
 
 	// MCP + OAuth
 	mux.HandleFunc("POST /mcp", s.handleMCP)
@@ -492,6 +496,8 @@ type Principal struct {
 	User     *User
 	ClientID string
 	Label    string // author label for versions
+	TokenID  string // the token it came with, and its OAuth family (empty for a personal token)
+	Family   string
 }
 
 func (s *Server) bearer(r *http.Request) (*Principal, bool) {
@@ -508,7 +514,7 @@ func (s *Server) bearer(r *http.Request) (*Principal, bool) {
 		return nil, false
 	}
 	s.st.touchToken(tr.ID)
-	p := &Principal{User: u, ClientID: tr.ClientID, Label: "agent"}
+	p := &Principal{User: u, ClientID: tr.ClientID, Label: "agent", TokenID: tr.ID, Family: tr.Family}
 	var name string
 	if tr.ClientID != "" {
 		s.st.db.QueryRow(`SELECT name FROM oauth_clients WHERE id=?`, tr.ClientID).Scan(&name)

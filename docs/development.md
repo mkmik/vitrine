@@ -18,6 +18,7 @@
 | `live_ops.go` | an agent's `update` steps as operations |
 | `ai.go` | `sample` proxy to an Anthropic Messages gateway (exe.dev LLM integration) |
 | `mcp.go` | MCP server (streamable HTTP, JSON responses) + the same tools at `/api/v1/tools/<name>` |
+| `upload.go` | the `upload` tool: a one-time curl command whose file becomes the content of a `create` or `rewrite` |
 | `oauth.go` | OAuth 2.1 authorization server for MCP clients (RFC 9728/8414/7591, PKCE, rotating refresh) |
 | `db.go` | the two SQL dialects: `?` rebinding for Postgres, row locks, unique-violation checks, Postgres migrations under an advisory lock |
 | `migrate.go` | `migrate-store`: copy a whole store between SQLite and Postgres, either way |
@@ -44,6 +45,7 @@
 - `/?folder=<id>` one of the viewer's folders; `/api/folders` lists, creates, renames, deletes them, `/api/artifacts/<id>/folder` files an artifact
 - `/api/artifacts/<id>/comments` lists a document's comments (`?v=<n>`: placed in version n), adds one; `/comments/<cid>` resolves or reopens a thread, or changes a comment's words (POST), or deletes one
 - `/api/artifacts/<id>/access-request` asks the owner for access; `/api/access-requests` lists the asks for the caller's artifacts, `/api/artifacts/<id>/access-requests/<uid>` allows (`level`) or denies (`none`) one
+- `/api/v1/upload` takes the file of an `upload` tool call, with the one-time token from that call
 - `/mcp` MCP; `/.well-known/oauth-*`, `/oauth/*` OAuth for MCP clients
 - `/` index + search, `/settings` connect agents and personal tokens
 

@@ -59,8 +59,8 @@ start with a configuration that would let anyone sign in as anyone.
 
 `proxy` mode reads identity only at `GET /auth/proxy`: that is the one path the
 proxy must protect (and set the headers on). Everything else must pass through
-unauthenticated, because agents reach `/mcp`, `/.well-known/*` and `/oauth/*`
-with their own tokens, and public links need no account.
+unauthenticated, because agents reach `/mcp`, `/api/v1/*`, `/.well-known/*` and
+`/oauth/*` with their own tokens, and public links need no account.
 
 ```
 # plain headers (oauth2-proxy defaults shown)
