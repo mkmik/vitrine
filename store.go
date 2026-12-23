@@ -489,6 +489,15 @@ func (s *Store) lookupToken(t string) (*tokenRow, error) {
 	return r, nil
 }
 
+// tokenLives reports whether what p signed in with still stands: its token, or
+// for OAuth any token of the family (access tokens are renewed, a revoke
+// deletes them all).
+func (s *Store) tokenLives(p *Principal) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM tokens WHERE user_id=? AND (id=? OR (family<>'' AND family=?))`, p.User.ID, p.TokenID, p.Family).Scan(&n)
+	return err == nil && n > 0
+}
+
 func (s *Store) touchToken(id string) {
 	s.db.Exec(`UPDATE tokens SET last_used_at=? WHERE id=? AND last_used_at < ?`, now(), id, now()-60)
 }

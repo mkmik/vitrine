@@ -58,6 +58,7 @@ Tools:
 - update(id, ops) -> changes a live document while people type (topic live).
 - edit(id, base_version, edits[{old_text,new_text}]) -> each old_text must match exactly once; all-or-nothing. Not for live documents.
 - rewrite(id, base_version, html | markdown) -> whole new content, same kind as before. For a live document base_version is the rev of your read.
+- upload(kind, title?, description?, capabilities? | id, base_version, title?, description?) -> a curl command that sends a file on disk as a new artifact, or as the new content of one. Use it instead of create or rewrite when the content is already a file, or is large, and you have a shell. The command works once, within 10 minutes.
 - If base_version is not the head (the rev, for a live document), the write is refused with the current one: read again, re-apply, retry.
 - list / search / history / restore / share / declare / db_get / db_query / db_write / delete.
 

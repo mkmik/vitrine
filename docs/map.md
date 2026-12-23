@@ -39,8 +39,9 @@ flowchart LR
 
 | Feature | State | Notes |
 |---|---|---|
-| MCP server (streamable HTTP) | ✅ | `guide`, `create`, `read`, `edit`, `update`, `rewrite`, `list`, `search`, `history`, `restore`, `share`, `declare`, `db_*`, `delete` |
+| MCP server (streamable HTTP) | ✅ | `guide`, `create`, `read`, `edit`, `update`, `rewrite`, `upload`, `list`, `search`, `history`, `restore`, `share`, `declare`, `db_*`, `delete` |
 | Same tools over plain HTTP | ✅ | `/api/v1/tools/<name>` |
+| Upload from a file | ✅ | `upload` gives the agent a one-time `curl` command, so a large page does not go through the model |
 | OAuth 2.1 for MCP clients | ✅ | dynamic registration, PKCE, rotating refresh tokens |
 | Personal API tokens | ✅ | `/settings` or `vitrinectl token` |
 | Scoped agent tokens | ⬜ | a token can do everything its user can |
