@@ -135,6 +135,7 @@ func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string
 		return nil, 0, err
 	}
 	if a.Kind == kindLive && kind == kindMarkdown {
+		html = unescapeB(html) // copied from read (liveUpdate)
 		if err := s.checkContent(kindLive, html); err != nil {
 			return nil, 0, err
 		}

@@ -107,6 +107,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /a/{id}/source", s.handleSource)
 	mux.HandleFunc("GET /a/{id}/source/v/{n}", s.handleSource)
 	mux.HandleFunc("GET /c/{id}/{n}", s.handleFrame)
+	mux.HandleFunc("GET /c/embed", s.handleEmbed)
 	mux.HandleFunc("GET /a/{id}/thumb", s.handleThumb)
 
 	// browser auth

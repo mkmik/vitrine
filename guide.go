@@ -7,7 +7,7 @@ import (
 
 func guideShort(cfg *Config) string {
 	return `Quick rules for vitrine artifacts (call guide for details):
-- Documents (specs, plans, notes, reports): pass markdown instead of html; vitrine renders it (GFM, footnotes, mermaid). Everything below is for html pages.
+- Writing people read (explainers, design docs, specs, plans, reports): a live document, markdown with live: true, with ` + "```embed" + ` blocks for interactive parts (guide topic live). Markdown without live only hosts markdown made elsewhere. Everything below is for html pages.
 - One self-contained HTML file. Inline your CSS/JS; libraries only from: ` + strings.Join(cfg.CDNs, " ") + `. No other network (no fetch to APIs), no cookies, no localStorage for anything shared.
 - Mobile first: viewport meta, fluid layout, no sideways scroll, 44px tap targets, no hover-only controls, 16px inputs.
 - Iterate with edit (exact find-and-replace) or rewrite, passing base_version = the head you last saw. Open views reload by themselves.
@@ -48,16 +48,17 @@ func guideText(topic string, cfg *Config) string {
 const guideOverview = `# vitrine artifacts — overview
 
 An artifact has a stable id and link (https://<host>/a/<id>), a linear version history, and one of three kinds, fixed at creation:
-- html: ONE self-contained HTML page (explainers, diagrams, prototypes, interactive apps).
-- markdown: a document (specs, PRDs, plans, notes, reports) that vitrine renders with its own viewer. What "a document" means unless the user says live. See topic markdown.
-- live: a live document, which people edit together in the browser as it changes; agents change it with update, not edit. Not a markdown document: make one only when the user asks for a live document (or one to edit together). See topic live.
+- live: a live document, the default for writing people read (explainers, design docs, specs, PRDs, plans, reports, notes). People edit it together in the browser and comment on its words; agents change it with update, not edit. Interactive parts go in it as embeds: an ` + "```embed" + ` code block is HTML that runs as a widget where the text needs it. Prefer it to an html page whenever words carry the content: its text and comments stay put across edits. See topic live.
+- html: ONE self-contained HTML page, when the whole thing is an app, tool, game, dashboard or slide deck, or uses the runtime (db, room, sample, user). See topic page.
+- markdown: hosts markdown written elsewhere as it is (a README, an exported report), rendered by vitrine's viewer, with no editing in the browser and no embeds. See topic markdown.
 
 Tools:
-- create(title, html | markdown, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
+- create(title, html | markdown, live?, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
 - read(id or url, version?) -> kind, current content (HTML or markdown text) + head version. Always read before editing an artifact you did not just write.
-- edit(id, base_version, edits[{old_text,new_text}]) -> each old_text must match exactly once; all-or-nothing.
-- rewrite(id, base_version, html | markdown) -> whole new content, same kind as before.
-- If base_version is not the head, the write is refused with the current head: read again, re-apply, retry.
+- update(id, ops) -> changes a live document while people type (topic live).
+- edit(id, base_version, edits[{old_text,new_text}]) -> each old_text must match exactly once; all-or-nothing. Not for live documents.
+- rewrite(id, base_version, html | markdown) -> whole new content, same kind as before. For a live document base_version is the rev of your read.
+- If base_version is not the head (the rev, for a live document), the write is refused with the current one: read again, re-apply, retry.
 - list / search / history / restore / share / declare / db_get / db_query / db_write / delete.
 
 Viewing: people open the link in a shell that runs the page in a sandboxed iframe and reloads it when a new version lands (or shows a "new version" badge if they turned auto-refresh off). /a/<id>/raw is the bare page (no runtime: every claude.use() resolves null there). /a/<id>/source is the stored text (add ?download=1 to save it).
@@ -72,7 +73,7 @@ const guidePage = `# Page rules
   %s
   plus data: and blob: URLs. fetch/XHR/WebSocket to anything else is blocked. Images: data:/blob: or the CDNs above.
 - The page runs in a sandboxed iframe with an opaque origin: no cookies, no access to the parent; localStorage/sessionStorage may throw or be empty, so wrap them in try/catch and never use them for shared state.
-- Allowed: scripts, forms (handle submit in script with preventDefault(); nothing is sent to a server), downloads, workers from blob: URLs. ES modules from esm.sh or jsdelivr work with <script type="module">.
+- Allowed: scripts, forms (handle submit in script with preventDefault(); nothing is sent to a server), downloads of blob: and data: URLs the page made (<a download>; Chrome and Edge only: Firefox and Safari block them in the sandbox, so offer the text to copy too), workers from blob: URLs. ES modules from esm.sh or jsdelivr work with <script type="module">.
 - Not available: alert/confirm/prompt (they return at once: build dialogs into the page), iframes/object/embed (removed when inserted), WebRTC, declarative shadow DOM (shadowrootmode, shadowrootclonable, shadowrootserializable and shadowrootdelegatesfocus become shadowroot_mode... wherever they appear in the page, so <template shadowrootmode> stays a plain template: call attachShadow instead; to show the word as text, write &#115;hadowrootmode), streaming HTML methods (streamAppendHTMLUnsafe...), <link rel=preconnect|dns-prefetch|prefetch>.
 - Links: a plain <a href="https://..."> opens in a new tab when clicked; window.open(url) does the same from a click handler and returns null. The page itself cannot navigate to another site.
 - Links to a place in the page: location.hash is kept in the viewer's address bar and Copy link, both ways. A page with several views or steps (deck slides, tabs) puts the current one there (#20-2) and shows the one in location.hash on load and on hashchange, so a link opens it there. No keys or private values in it.
@@ -161,24 +162,26 @@ Never: localStorage for shared state, polling loops, writing from snapshot callb
 
 const guideMarkdown = `# markdown documents
 
-create(title?, markdown) makes a document. vitrine stores the markdown text as-is and renders it with a fixed viewer, so you write content, never layout. Title defaults to the first "# " heading.
+create(title?, markdown) without live makes a markdown document: vitrine stores the text as-is and renders it with a fixed viewer; people comment on it but don't edit it. It is for hosting markdown written elsewhere (a README, an exported report); for new writing make a live document instead (topic live), which people can edit and which runs embeds. Title defaults to the first "# " heading.
 
 Supported (GitHub-flavored): headings (each gets an anchor id; 3+ h2/h3 get a contents sidebar on wide screens), **bold**, *italic*, ~~strike~~, links (open in a new tab), images (data: URLs or the CDN allowlist; other hosts are blocked), > quotes, lists, - [ ] task lists, tables, footnotes[^1], definition lists, fenced code with a language (highlighted), and fenced mermaid blocks (rendered as diagrams).
-Raw HTML is allowed for formatting (<details>, <kbd>, <sub>, <br>, <mark>); anything else (script, style, link, meta, iframe, form, event handlers, inline style) is stripped: a document has no runtime and no capabilities. Need interactivity? Make an html artifact instead.
+Raw HTML is allowed for formatting (<details>, <kbd>, <sub>, <br>, <mark>); anything else (script, style, link, meta, iframe, form, event handlers, inline style) is stripped: a document has no runtime and no capabilities. Need interactivity? Make a live document with embeds, or an html page.
 
 Editing: edit's old_text/new_text work on the markdown text, so small changes are cheap; rewrite replaces the whole document. Readers' open views reload in place and keep their scroll position.
 Links between artifacts: use their full https URL.`
 
 const guideLive = `# live documents
 
-create(markdown, live: true) makes a document that people edit together in the browser, each seeing the others' cursors, while you change it with update. Every change shows in every open view at once. vitrine also saves it as ordinary versions (history, restore, source) once edits settle.
+create(markdown, live: true) makes a document that people edit together in the browser, each seeing the others' cursors, and comment on, while you change it with update. Every change shows in every open view at once. vitrine also saves it as ordinary versions (history, restore, source) once edits settle.
+
+It is the default for writing people read, and for explaining: write the text, and where a picture or a knob would explain better than words, put an embed there (below).
 
 read gives it as blocks, one per line, as it is this moment:
 <doc rev="12" blocks="3">
 <b id="0.0" h="1a2b3c4d"># Plan</b>
 <b id="sk2m9x4q1.7" h="9f8e7d6c">The first paragraph, with **bold**.</b>
 </doc>
-id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones), at_rev (the document as it was; needs edit access).
+id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. In all a live document's markdown that tools give you (read, update's results and errors), </b> shows as <\/b> (and <\/b> as <\\/b>); update, rewrite and create (live) take one backslash off, so what you copy from there goes back as it was. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones), at_rev (the document as it was; needs edit access).
 
 update(id, ops) runs steps in order, all or none. It needs no base_version: others may type anywhere else meanwhile.
 - {"op":"replace","find":"old words","with":"new words"}: words inside one block, as people see them (no markdown syntax). find must occur once, or pass nth (1 = first). The new words keep the marks of the first word replaced.
@@ -191,4 +194,20 @@ update(id, ops) runs steps in order, all or none. It needs no base_version: othe
 Writing something long: first insert a placeholder, <?pending what goes here?> in markdown (people see it as a note that you are writing), then replace that block when ready; placeholders need no guard.
 Errors to handle: find_none and find_ambiguous (quote the words exactly, or more of them), block_gone and guard_mismatch (read again, then redo the step), missing_guard (add if_hash or if_rev), too_large (the document would pass its size, or a big document takes fewer ops per call: the message says how many). A live document holds up to about a million characters.
 rewrite(id, base_version = rev, markdown) replaces everything; edit (find-and-replace on the markdown text) does not work on live documents.
-Supported in a live document: headings, paragraphs, bold, italic, strike, inline code, links, quotes, bullet / numbered / task lists (nested), code blocks, dividers. Not supported, so converted: a table becomes one paragraph per row (cells joined by |), an image a link to it, HTML plain text.`
+Supported in a live document: headings, paragraphs, bold, italic, strike, inline code, links, quotes, bullet / numbered / task lists (nested), code blocks, mermaid diagrams, dividers, and embeds. Not supported, so converted: a table becomes one paragraph per row (cells joined by |; draw a table in an embed instead), an image a link to it, HTML outside an embed plain text.
+
+## Embeds: interactive parts of a document
+
+A code block whose language is embed is HTML that runs in the document as a widget, where the text needs it:
+
+` + "```embed" + `
+<label>Rate <input id=r type=range min=0 max=15 value=5></label> <b id=o></b>
+<script>r.oninput = () => o.textContent = (1000 * (1 + r.value / 100) ** 20).toFixed(0); r.oninput();</script>
+` + "```" + `
+
+Use one to let the reader try the idea: a simulation, a chart with sliders, a step-through of an algorithm, a diagram to click, a small calculator, a table to sort. One idea per embed, beside the text that explains it; a static picture of a process is usually worth replacing with one the reader drives.
+- People see the widget in the live document; its source shows while their cursor is in the block. A saved version (a fixed-version link, or a view grant pinned to one) shows its code instead. You insert one like any block (insert with the markdown) and change it by replacing the block.
+- Put it at the top level, not inside a list item (there it shows as code). A fragment or a whole page. It runs with the page rules (inline scripts and styles, libraries from the CDN allowlist, no other network) in a sandbox of its own, and is as tall as its content, up to 4000px: size it by its content, not by the window (no 100vh). Make it fit any width (it is often read on a phone) and light and dark.
+- No claude.use() inside and no state kept: it starts over when its source changes or the page loads. Shared data needs an html page. Keep its steps in variables, not location.hash or history (those would add to the reader's back button).
+- Keep its work bounded: it shares the document's thread, so a loop that never ends freezes the reader's tab. Fix such a block with update; people can open the link with ?embeds=0 to see embeds as code.
+- ` + "```mermaid" + ` blocks are drawn as diagrams the same way.`

@@ -376,7 +376,11 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		// the editor: it loads the document itself, over the shell's socket
 		nonce := randToken("")[:22]
 		w.Header().Set("Cache-Control", cc)
-		contentHeaders(w.Header(), s.markdownCSP(nonce, "'self'"))
+		// it may frame /c/embed only: an embed's HTML runs there (handleEmbed)
+		// and forms and downloads, as pages: an embed's submit handler runs
+		// (form-action stays 'none'), its download links save
+		csp := strings.Replace(s.markdownCSP(nonce, "'self'"), "frame-src 'none'", "frame-src "+s.cfg.BaseURL+"/c/embed", 1)
+		contentHeaders(w.Header(), strings.Replace(csp, "sandbox allow-scripts", "sandbox allow-scripts allow-forms allow-downloads", 1))
 		w.Write([]byte(livePage(a.Title, nonce)))
 		return
 	}
@@ -927,4 +931,91 @@ func (s *Server) apiRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// embedPage runs one embed of a live document (a code block in "embed"):
+// the editor around it sends the HTML by postMessage, and it sends back its
+// height. The page holds nothing, so it may be framed anywhere: it has no
+// frame-ancestors, which could not name the editor anyway (a sandboxed frame
+// is an opaque origin, matched by no source). The HTML gets the CSP of
+// pages, in a sandbox of its own, and their hardening (harden.js): it is
+// written first, alone, so the HTML after it goes through its document.write
+// (no frames, no declarative shadow roots), as a page's own markup would.
+var embedPage = sync.OnceValue(func() string {
+	h, _ := json.Marshal(readScripts("harden.js")) // \u003c: no </script> in it
+	return `<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+var HARDEN = ` + string(h) + `;
+// an embed takes the focus only on the reader's click or key in it (or from
+// within, once it has it): else the keys someone types in the document
+// would go to it. Run first, as harden.js, so its code finds these in place.
+function focusGate() {
+  // a frame may move focus while it has it, or while the reader presses in it;
+  // what it calls is kept now, before its own script can replace it
+  var apply = Reflect.apply, gd = Object.getOwnPropertyDescriptor, hasFocus = Document.prototype.hasFocus,
+    ev = (gd(window, 'event') || {}).get, trusted = gd(new Event('x'), 'isTrusted').get, type = gd(Event.prototype, 'type').get,
+    press = { __proto__: null, pointerdown: 1, pointerup: 1, mousedown: 1, mouseup: 1, click: 1, touchstart: 1, touchend: 1 };
+  function ok() {
+    if (apply(hasFocus, document, [])) return true;
+    var e = ev && apply(ev, window, []);
+    try { return !!e && apply(trusted, e, []) && press[apply(type, e, [])] === 1; } catch (x) { return false; }
+  }
+  function gate(o, name) {
+    var f = o && o[name];
+    if (typeof f !== 'function') return;
+    Object.defineProperty(o, name, { value: function () { if (ok()) return apply(f, this, arguments); }, writable: false, configurable: false });
+  }
+  [window.HTMLElement, window.SVGElement, window.MathMLElement].forEach(function (c) { if (c) gate(c.prototype, 'focus'); });
+  [window.HTMLInputElement, window.HTMLTextAreaElement].forEach(function (c) { if (c) gate(c.prototype, 'select'); });
+  if (window.HTMLDialogElement) gate(HTMLDialogElement.prototype, 'showModal');
+  gate(window, 'focus');
+}
+addEventListener('message', function go(e) {
+  var m = e.data;
+  if (e.source !== parent || !m || m.__vitrine_embed !== 1) return;
+  removeEventListener('message', go);
+  var h = String(m.html), d = /^\s*<!doctype[^>]*>/i.exec(h), n = d ? d[0].length : 0;
+  document.open();
+  // a press in it, which the editor counts as the reader's: said with the key
+  // its script can't see (its listener goes first, and the key stays here)
+  var key = String(m.key), P = parent;
+  addEventListener('pointerdown', function (e) { if (e.isTrusted) P.postMessage({ __vitrine_embed_press: key }, '*'); }, true);
+  document.write((/^\s*<(!doctype|html)/i.test(h) ? h.slice(0, n) :
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{margin:0;padding:4px 2px;position:relative}</style>') +
+    '<script>' + HARDEN + '<\/script><script>(' + focusGate + ')()<\/script>');
+  document.write(h.slice(n));
+  document.close();
+  // as tall as the page, and what is placed out of its flow (the body holds
+  // a fragment's absolute parts); a change that only follows the frame's own
+  // (content sized by the window: 100vh) is not one, or it would grow to the cap
+  var last = -1, pn = 0, pv = 0, held = -1, post = function () {
+    var v = innerHeight, b = document.body,
+      n = Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height, b ? b.scrollHeight : 0));
+    if (v !== pv && n - pn === v - pv) held = n; // not this height, until the content changes
+    pn = n; pv = v;
+    if (n === last || n === held) return;
+    held = -1; last = n;
+    parent.postMessage({ __vitrine_embed_h: n }, '*');
+  };
+  // a timer, not a frame: Chromium draws no frames for an offscreen one (nor observes its size)
+  var tm = 0, soon = function () { if (!tm) tm = setTimeout(function () { tm = 0; post(); }, 50); };
+  new ResizeObserver(soon).observe(document.documentElement);
+  new MutationObserver(soon).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); // a panel opens
+  addEventListener('transitionend', soon, true); addEventListener('animationend', soon, true); // and grows
+  addEventListener('load', post); post();
+});
+parent.postMessage({ __vitrine_embed_ready: 1 }, '*');
+</script></body></html>`
+})
+
+func (s *Server) handleEmbed(w http.ResponseWriter, r *http.Request) {
+	// asked each time, a 304 until a restart (a new CSP or hardening)
+	etag := `W/"` + bootID + `-embed"`
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if strings.Contains(r.Header.Get("If-None-Match"), etag[2:]) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	contentHeaders(w.Header(), strings.Replace(s.contentCSP("*"), "; frame-ancestors *", "", 1))
+	w.Write([]byte(embedPage()))
 }

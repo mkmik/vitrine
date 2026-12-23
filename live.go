@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1087,7 +1088,7 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 	var w strings.Builder
 	fmt.Fprintf(&w, "<doc rev=\"%d\" blocks=\"%d\">\n", rev, len(bs))
 	shown, found := 0, false
-	find := strings.ToLower(ra.Find)
+	find := strings.ToLower(unescapeB(ra.Find)) // as update's (escapeB)
 	for i := range bs {
 		b := &bs[i]
 		h := blockHash(b)
@@ -1112,7 +1113,7 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 				body = string(r[:min(len(r), 100)]) + " …"
 			}
 		}
-		fmt.Fprintf(&w, "<b id=\"%s\" h=\"%s\">%s</b>\n", b.id, h, strings.ReplaceAll(body, "</b>", "<\\/b>"))
+		fmt.Fprintf(&w, "<b id=\"%s\" h=\"%s\">%s</b>\n", b.id, h, escapeB(body))
 		shown++
 	}
 	if old != nil && ra.Block == "" { // one block: it is there, or block_gone below
@@ -1133,7 +1134,26 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 }
 
 // liveUpdate runs an agent's update steps, all or none, and returns what each wrote.
+// read shows a block's "</b>" as "<\/b>", so the block ends at its own
+// </b>, and one backslash more on "<\/b>", "<\\/b>"...; an agent copies a
+// block back from there, so update, rewrite and create take one off (an embed's HTML
+// is full of </b>). So does all else that shows agents a live document's
+// markdown (update's results, guard_mismatch, a version), to copy from too.
+var escB, unescB = regexp.MustCompile(`<(\\*)/([bB])>`), regexp.MustCompile(`<\\(\\*)/([bB])>`)
+
+func escapeB(s string) string   { return escB.ReplaceAllString(s, `<\${1}/$2>`) }
+func unescapeB(s string) string { return unescB.ReplaceAllString(s, `<${1}/$2>`) }
+
 func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[string]any, error) {
+	for i := range steps {
+		st := &steps[i]
+		st.Find = unescapeB(st.Find)
+		for _, t := range []*string{st.With, st.Markdown} {
+			if t != nil {
+				*t = unescapeB(*t)
+			}
+		}
+	}
 	if len(steps) == 0 {
 		return nil, oerr("invalid_argument", "ops is empty")
 	}
@@ -1229,7 +1249,7 @@ func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[stri
 		hit := touchedBlocks(d.m, bs, ops)
 		out := []map[string]any{}
 		for _, k := range hit {
-			out = append(out, map[string]any{"id": bs[k].id.String(), "h": blockHash(&bs[k]), "markdown": mds[k]})
+			out = append(out, map[string]any{"id": bs[k].id.String(), "h": blockHash(&bs[k]), "markdown": escapeB(mds[k])})
 			last = bs[k].id.String()
 		}
 		results[i] = map[string]any{"op": i, "blocks": out}

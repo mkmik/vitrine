@@ -505,7 +505,7 @@ func guard(u *UpdateOp, bs []lblock, i int, hashAt func(rev int, id string) (str
 	}
 	if !ok {
 		return &opError{Code: "guard_mismatch", Msg: fmt.Sprintf("block %s changed since you read it (now h=%s). Someone else's edit wins: read it again and work from what it says now.", bs[i].id, now),
-			Data: map[string]any{"block": bs[i].id.String(), "h": now, "markdown": blockMD(bs)[i]}}
+			Data: map[string]any{"block": bs[i].id.String(), "h": now, "markdown": escapeB(blockMD(bs)[i])}}
 	}
 	return nil
 }

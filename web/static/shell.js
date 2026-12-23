@@ -28,6 +28,8 @@
   }
   var $ = function (id) { return document.getElementById(id); };
   var frame = $('frame');
+  // ?embeds=0: a live document with its embeds as code, to fix one that hangs it (docs/live.md)
+  var noEmbeds = /[?&]embeds=0(&|$)/.test(location.search);
   var LV = { none: 0, view: 1, interact: 2, edit: 3, owner: 4 };
   var state = { head: A.head, shown: A.shown, follow: A.follow, level: A.level, pinned: A.pinned, title: A.title,
     caps: A.caps || [], capabilities: {}, peer: null, connected: false, gen: 0, nonce: null, pendingHead: 0, updated: A.updated_at };
@@ -111,7 +113,7 @@
     if (liveOn && state.connected) wsSend({ op: 'live.leave' }).catch(function () { });
     liveOn = false; liveGen++; // what the editor asked for, or is about to get, belongs to the page being left
     // a live document's editor is version 0: the document as it is now
-    var src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at; // k: the browser keeps it, see handleFrame
+    var src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at + (noEmbeds ? '&embeds=0' : ''); // k: the browser keeps it, see handleFrame
     // the page gets the address bar's #hash (see onHash); a URL that differs from the one shown
     // in its hash only would just scroll the page that is there: a reload gets a new URL
     if (location.hash && frame.src.split('#')[0] === new URL(src, location.href).href) src += '&r=' + Date.now();
@@ -120,7 +122,7 @@
   }
   function goVersion(n, follow) {
     state.follow = follow;
-    history.replaceState(null, '', (follow ? '/a/' + A.id : '/a/' + A.id + '/v/' + n) + location.hash);
+    history.replaceState(null, '', (follow ? '/a/' + A.id : '/a/' + A.id + '/v/' + n) + (noEmbeds ? '?embeds=0' : '') + location.hash);
     load(n);
   }
   $('auto').addEventListener('change', function (e) {
