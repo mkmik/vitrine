@@ -22,11 +22,19 @@ jobs:
       - run: go test ./...
 
   e2e:
+    name: e2e (${{ matrix.backend }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         backend: [sqlite, postgres]
+        playwright: [1.66.1] # the image and the Python package must match
+    # The browsers and their 140 MB of Ubuntu packages come with the image:
+    # the Ubuntu mirror sometimes takes 20 minutes to send them.
+    container:
+      image: mcr.microsoft.com/playwright/python:v${{ matrix.playwright }}-resolute
+      options: --user 1001 --init --ipc=host # the runner's user: Postgres refuses to run as root
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -35,8 +43,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: |
           uv venv /tmp/py
-          VIRTUAL_ENV=/tmp/py uv pip install playwright cryptography pyjwt
-          /tmp/py/bin/playwright install --with-deps chromium firefox webkit
+          VIRTUAL_ENV=/tmp/py uv pip install playwright==${{ matrix.playwright }} cryptography pyjwt
       - run: e2e/run.sh ${{ matrix.backend }}
         env:
           PYTHON: /tmp/py/bin/python
