@@ -37,15 +37,15 @@ type dbSub struct {
 }
 
 type wsConn struct {
-	h      *Hub
-	aid    string
-	user   *User
-	tok    string // its session's cookie: the socket ends with the session
-	isLive bool   // the artifact is a live document (kinds never change)
-	ip     string // the client's address: anonymous viewers' rate limits key on it
-	send   chan []byte
-	done   chan struct{}
-	once   sync.Once
+	h    *Hub
+	aid  string
+	kind string // the artifact's (it never changes)
+	user *User
+	tok  string // its session's cookie: the socket ends with the session
+	ip   string // the client's address: anonymous viewers' rate limits key on it
+	send chan []byte
+	done chan struct{}
+	once sync.Once
 
 	mu       sync.Mutex
 	peer     string
@@ -123,7 +123,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(2 << 20)
 	c := &wsConn{h: s.hub, aid: a.ID, user: u, tok: tok, send: make(chan []byte, 1024), done: make(chan struct{}),
-		peer: randID(10), acc: acc, isLive: a.Kind == kindLive, ip: s.clientIP(r), caps: a.Caps(), subs: map[string]*dbSub{}, presence: map[string]map[string]any{},
+		peer: randID(10), acc: acc, kind: a.Kind, ip: s.clientIP(r), caps: a.Caps(), subs: map[string]*dbSub{}, presence: map[string]map[string]any{},
 		updated: map[string]int64{}, rooms: map[string]bool{}}
 	s.hub.add(c)
 	defer s.hub.remove(c)
@@ -144,7 +144,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if u != nil {
 		uid = u.ID
 	}
-	c.push(map[string]any{"ev": "hello", "peer": c.peer, "level": levelName(acc.Level), "pinned": acc.Pinned, "head": a.Head,
+	page, flows := s.hub.pageOf(a)
+	if acc.Pinned > 0 { // it may see that version only
+		flows = nil
+	}
+	c.push(map[string]any{"ev": "hello", "peer": c.peer, "level": levelName(acc.Level), "pinned": acc.Pinned, "head": a.Head, "page": page, "flows": flows,
 		"title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities, "uid": uid})
 	s.hub.broadcastViewers(a.ID)
 
@@ -223,7 +227,9 @@ type wsMsg struct {
 	Patch  map[string]any  `json:"patch,omitempty"`
 	IDs    []string        `json:"ids,omitempty"`
 	Query  string          `json:"query,omitempty"`
-	// live documents (live.go)
+	// live documents and the flows of pages (live.go)
+	Flow     string   `json:"flow,omitempty"`
+	Keep     bool     `json:"keep,omitempty"` // frame.reset: the page that loaded has joined its flows already
 	Since    *int     `json:"since,omitempty"`
 	Sessions []string `json:"sessions,omitempty"`
 	Ops      []pushOp `json:"ops,omitempty"`
@@ -258,7 +264,7 @@ func (c *wsConn) handle(m *wsMsg) {
 		return
 	}
 	if strings.HasPrefix(m.Op, "live.") {
-		if !c.isLive {
+		if c.kind == kindMarkdown {
 			c.reply(m.ID, nil, dbErr("invalid_argument", "not a live document"))
 			return
 		}
@@ -358,7 +364,9 @@ func (c *wsConn) handle(m *wsMsg) {
 		c.reply(m.ID, true, nil)
 	case "frame.reset":
 		// the shell loaded a new document: drop its subscriptions, rooms and cursor, new peer label
-		s.liveLeave(c)
+		if !m.Keep {
+			s.liveLeave(c)
+		}
 		c.mu.Lock()
 		c.subs = map[string]*dbSub{}
 		var rooms []string
@@ -576,19 +584,36 @@ func (h *Hub) connsOf(aid string) []*wsConn {
 	return out
 }
 
+// pageOf is the version whose HTML a's head has: a viewer who has that one or
+// a later one shows the head already, as the words since came live (flows.go).
+// And the flows that html has a place for.
+func (h *Hub) pageOf(a *Artifact) (int, []string) {
+	if a.Kind == kindHTML {
+		if v, err := htmlVersion(h.s.st.db, a.ID, a.Head); err == nil {
+			t, _ := h.s.st.pageTags(a.ID, v)
+			return v, t.flows
+		}
+	}
+	return a.Head, nil
+}
+
 func (h *Hub) artifactChanged(a *Artifact) { h.headChanged(a, false) }
 
 // headChanged tells a new head to its viewers. anchor: it only added a
 // comment thread's id to an element of a page, so a viewer on the version
 // before can take it as shown, without loading the frame again.
 func (h *Hub) headChanged(a *Artifact, anchor bool) {
+	page, flows := h.pageOf(a)
 	for _, c := range h.connsOf(a.ID) {
 		c.mu.Lock()
 		c.caps = a.Caps()
 		c.mu.Unlock()
-		m := map[string]any{"ev": "head", "head": a.Head, "title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities}
+		m := map[string]any{"ev": "head", "head": a.Head, "page": page, "flows": flows, "title": a.Title, "caps": a.Caps().Names, "capabilities": a.Capabilities}
 		if anchor {
 			m["anchor"] = true
+		}
+		if c.access().Pinned > 0 { // it may see that version only
+			m["flows"] = nil
 		}
 		c.push(m)
 	}

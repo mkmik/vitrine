@@ -53,8 +53,12 @@
     if (!m.runs.length || m.runs[0].s !== ROOT || m.runs[0].c !== 0 || !m.runs[0].b) throw new Error('state does not start with the root block');
     return m;
   }
-  function state(m) {
-    return m.runs.map(function (r) { return [r.s, r.c, r.b ? '' : r.t.join(''), r.b || null, r.m || null, r.d ? 1 : 0]; });
+  // hide: without what deleted runs said, as redacted in live_model.go
+  function state(m, hide) {
+    return m.runs.map(function (r) {
+      if (hide && r.d) return [r.s, r.c, r.b ? '' : 'x'.repeat(r.t.length), r.b ? { type: 'p' } : null, null, 1];
+      return [r.s, r.c, r.b ? '' : r.t.join(''), r.b || null, r.m || null, r.d ? 1 : 0];
+    });
   }
 
   function find(m, s, c) {

@@ -26,6 +26,8 @@ Open http://127.0.0.1:8787, then connect an agent from `/settings`
 - [Configure](docs/configure.md): environment variables and sign-in methods
 - [Deploy and upgrade](docs/deploy.md): exe.dev install, backups, moving to Postgres
 - [Development](docs/development.md): code layout, routes, tests
+- [Live documents](docs/live.md): how people and agents edit one text together
+- [Live text in pages](docs/flows.md): the same, in boxes of an HTML page
 - [Comments](docs/comments.md): how a comment stays on its words as a document changes
 - [End-to-end tests](e2e/README.md)
 

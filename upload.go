@@ -35,6 +35,9 @@ type pendingUpload struct {
 func (s *Server) toolUpload(p *Principal, a toolArgs) *toolResult {
 	up := &pendingUpload{p: p, tool: "create", field: kindMarkdown, expires: time.Now().Add(uploadTTL),
 		args: map[string]any{"title": a.Title, "description": a.Description}}
+	if a.Flow != "" || len(a.Flows) > 0 { // else the words would become the whole page
+		return toolError("invalid_argument", "upload takes whole pages and documents: send the words of a page's live texts with create's flows, or with update or rewrite and flow", nil)
+	}
 	kind := a.Kind
 	if a.ID != "" {
 		if a.BaseVersion == nil {

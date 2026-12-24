@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,28 @@ var (
 	// weight on every thumbnail in the list
 	rawRuntimeSrc = sync.OnceValue(func() string { return readScripts("harden.js", "runtime-raw.js") })
 )
+
+// flowSrc is what runs the live texts of a page (flows.go).
+var flowSrc = sync.OnceValue(func() string { return readScripts("pm.js", "live_model.js", "live_core.js", "flow.js") })
+
+// flowJS is the script for the boxes of version n of page a, with the words
+// of its flows at that version: what they show where they never connect (an
+// older version, the bare page), and before they have. "": it has none.
+// ponytail: written into the page, about 75 KB gzipped with each version. A
+// <script src> would be kept by the browser, but the frame has no cookies,
+// so a sign-in proxy in front of the server would refuse it.
+func (s *Server) flowJS(a *Artifact, n int) (string, error) {
+	tags, err := s.st.pageTags(a.ID, n)
+	if err != nil || len(tags.flows) == 0 {
+		return "", err
+	}
+	states, err := s.st.flowStates(a.ID, n, tags.flows)
+	if err != nil {
+		return "", err
+	}
+	b, _ := json.Marshal(states) // \u003c for <: no </script> in it
+	return "window.__vitrine_flows=" + string(b) + ";\n" + flowSrc(), nil
+}
 
 // runtimeJS configures the page runtime; y > 0 opens the page scrolled down that far.
 func (s *Server) runtimeJS(mode string, y int) string {
@@ -224,9 +247,9 @@ func (s *Server) resolveView(a *Artifact, acc Access, n int) (shown int, follow 
 	if acc.Level == lvNone {
 		return 0, false, false
 	}
-	if a.Kind == kindLive && acc.Level < lvEdit && acc.Pinned == 0 {
-		// Sharing a live document saves its edits as a new head before the
-		// grant: a's head may be from before that, but acc is from after it.
+	if a.Kind != kindMarkdown && acc.Level < lvEdit && acc.Pinned == 0 {
+		// Sharing saves the edits of an artifact's live texts as a new head before
+		// the grant: a's head may be from before that, but acc is from after it.
 		cur, err := s.st.artifact(a.ID)
 		if err != nil {
 			return 0, false, false
@@ -302,9 +325,14 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
+	var flows []string // the live texts the page shown has a place for
+	if a.Kind == kindHTML {
+		tags, _ := s.st.pageTags(a.ID, shown)
+		flows = tags.flows
+	}
 	s.renderPage(w, "shell.html", s.bootFor(r, map[string]any{
 		"title": a.Title, "artifact": map[string]any{
-			"id": a.ID, "title": a.Title, "description": a.Description, "head": a.Head, "shown": shown, "follow": follow,
+			"id": a.ID, "title": a.Title, "description": a.Description, "head": a.Head, "shown": shown, "follow": follow, "flows": flows,
 			"pinned": acc.Pinned, "level": levelName(acc.Level), "caps": a.Caps().Names, "url": s.artifactURL(a.ID), "kind": a.Kind,
 			"updated_at": a.UpdatedAt, "frame_key": frameKey(a), "starred": u != nil && s.st.starred(u.ID, a.ID),
 		},
@@ -312,7 +340,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, html, mode, ancestors string, y int) {
+func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, n int, html, mode, ancestors string, y int) {
 	h := w.Header()
 	if isDoc(a.Kind) {
 		nonce := randToken("")[:22]
@@ -320,11 +348,18 @@ func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, html, mode, an
 		w.Write([]byte(markdownPage(a.Title, html, nonce)))
 		return
 	}
+	js := s.runtimeJS(mode, y)
+	if flows, err := s.flowJS(a, n); err != nil {
+		unavailable(w, err)
+		return
+	} else if flows != "" {
+		js += "</script><script>" + flows
+	}
 	contentHeaders(h, s.contentCSP(ancestors))
 	if mode == "frame" { // for comments on its elements (htmlanchor.go)
 		html = tagElements(html)
 	}
-	w.Write([]byte(injectRuntime(html, s.runtimeJS(mode, y))))
+	w.Write([]byte(injectRuntime(html, js)))
 }
 
 // handleFrame serves a version for the shell's sandboxed iframe.
@@ -341,7 +376,18 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acc := s.st.accessFor(a, s.userOf(r))
-	shown, _, ok := s.resolveView(a, acc, pathInt(r, "n"))
+	n := pathInt(r, "n")
+	shown, _, ok := s.resolveView(a, acc, n)
+	if !ok && acc.Level > lvNone && acc.Pinned == 0 && n > 0 && n < a.Head {
+		// their shell came with version n, and people typed in the page's texts
+		// since (flows.go): the head is the same page. (Read after acc, as sharing
+		// saves what was deleted before it as a new head.)
+		if na, err := s.st.artifact(a.ID); err == nil {
+			if same, err := onlyWords(s.st.db, a.ID, n, na.Head); err == nil && same {
+				a, shown, ok = na, na.Head, true
+			}
+		}
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -358,12 +404,12 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 	// shell that built the URL. Without k (or with an old one, or for /0, which
 	// follows the head) the browser asks each time and gets a 304.
 	cc := "private, no-cache"
-	if n := pathInt(r, "n"); n > 0 && r.URL.Query().Get("k") == frameKey(a) {
+	if n > 0 && n == shown && r.URL.Query().Get("k") == frameKey(a) {
 		cc = "private, max-age=31536000, immutable"
 	}
 	// a cached copy must never answer a top-level visit, which is redirected above
 	w.Header().Add("Vary", "Sec-Fetch-Dest")
-	editor := a.Kind == kindLive && pathInt(r, "n") == 0 && acc.Pinned == 0 && mode == "frame"
+	editor := a.Kind == kindLive && n == 0 && acc.Pinned == 0 && mode == "frame"
 	sum := sha256.Sum256([]byte(fmt.Sprint(a.ID, shown, mode, y, a.Kind, a.Title, editor)))
 	etag := `W/"` + bootID + "-" + hex.EncodeToString(sum[:12]) + `"`
 	w.Header().Set("ETag", etag)
@@ -390,7 +436,7 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", cc)
-	s.serveContent(w, a, html, mode, "'self'", y)
+	s.serveContent(w, a, shown, html, mode, "'self'", y)
 }
 
 // frameKey changes whenever a version's frame bytes could: on a restart (new
@@ -424,7 +470,8 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSource returns a version's stored text as-is: the markdown of a
-// document or the HTML source of a page. ?download=1 saves it as a file.
+// document or the HTML source of a page, or with ?flow= the markdown of that
+// live text of the page. ?download=1 saves it as a file.
 func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 	a, err := s.st.artifact(r.PathValue("id"))
 	if err != nil {
@@ -442,17 +489,34 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	text, err := s.st.versionHTML(a.ID, shown)
-	if a.Kind == kindLive && follow {
-		text, err = s.liveMarkdown(a.ID) // as it is now, not as last saved
+	flow, name, ext := r.URL.Query().Get("flow"), fileSlug(a.Title), ".html"
+	if flow != "" {
+		if s.flowFor(a, acc, shown, flow) != nil {
+			s.notFound(w, r)
+			return
+		}
+		name += "-" + flow
+	}
+	if isDoc(a.Kind) || flow != "" {
+		ext = ".md"
+	}
+	var text string
+	switch {
+	case follow && (a.Kind == kindLive || flow != ""):
+		text, err = s.liveMarkdown(flowKey(a.ID, flow)) // as it is now, not as last saved
+		if err == nil && flow != "" {
+			err = s.flowNow(a.ID, acc, flow)
+		}
+	case flow != "":
+		var texts map[string]string
+		texts, err = flowTexts(s.st.db, a.ID, shown)
+		text = texts[flow]
+	default:
+		text, err = s.st.versionHTML(a.ID, shown)
 	}
 	if err != nil {
 		s.notFound(w, r)
 		return
-	}
-	ext := ".html"
-	if isDoc(a.Kind) {
-		ext = ".md"
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
@@ -460,7 +524,7 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("Cache-Control", "private, no-store")
 	if r.URL.Query().Get("download") != "" {
-		h.Set("Content-Disposition", `attachment; filename="`+fileSlug(a.Title)+ext+`"`)
+		h.Set("Content-Disposition", `attachment; filename="`+name+ext+`"`)
 	}
 	w.Write([]byte(text))
 }
@@ -585,12 +649,15 @@ func (s *Server) apiArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request) {
-	_, a, _ := s.loadForAPI(w, r, lvEdit)
+	_, a, acc := s.loadForAPI(w, r, lvEdit)
 	if a == nil {
 		return
 	}
 	vs, _ := s.st.versions(a.ID)
-	writeJSON(w, 200, map[string]any{"head": a.Head, "versions": vs})
+	// live texts the page has no place for: this is the only way to them
+	fs, _ := s.pageFlows(a, acc, a.Head, true)
+	fs = slices.DeleteFunc(fs, func(f flowInfo) bool { return !f.Hidden })
+	writeJSON(w, 200, map[string]any{"head": a.Head, "versions": vs, "unplaced": fs})
 }
 
 func readBody(r *http.Request, v any) error {
@@ -611,7 +678,8 @@ func (s *Server) apiRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"head": na.Head})
+	page, flows := s.hub.pageOf(na) // the viewer loads it at once, maybe before the hub tells it
+	writeJSON(w, 200, map[string]any{"head": na.Head, "page": page, "flows": flows})
 }
 
 func (s *Server) apiShare(w http.ResponseWriter, r *http.Request) {
@@ -665,12 +733,31 @@ func (s *Server) apiDuplicate(w http.ResponseWriter, r *http.Request) {
 		Version int `json:"version"`
 	}
 	readBody(r, &req)
-	n, _, ok := s.resolveView(a, acc, req.Version)
+	n, follow, ok := s.resolveView(a, acc, req.Version)
 	if !ok {
 		writeJSON(w, 404, map[string]string{"error": "not_found"})
 		return
 	}
+	if a.Kind == kindHTML && follow { // as it is now: once saved, that is a version, which stays as it is while it is read
+		err := s.liveHold(a, func([]*liveDoc) (err error) {
+			a, err = s.st.artifact(a.ID)
+			return err
+		})
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		n = a.Head
+	}
 	html, err := s.st.versionHTML(a.ID, n)
+	texts := map[string]string{}
+	if err == nil {
+		var fs []flowInfo
+		fs, err = s.pageFlows(a, acc, n, false)
+		for _, f := range fs {
+			texts[f.Flow] = f.md
+		}
+	}
 	if a.Kind == kindLive && req.Version == 0 && acc.Pinned == 0 {
 		html, err = s.liveMarkdown(a.ID)
 	}
@@ -681,7 +768,7 @@ func (s *Server) apiDuplicate(w http.ResponseWriter, r *http.Request) {
 	if a.Kind == kindLive && strings.TrimSpace(html) == "" {
 		html = sep + "\n" // an empty live document: one empty paragraph
 	}
-	na, _, err := s.opCreate(&Principal{User: ss.User, Label: "user:" + ss.User.Email}, a.Kind, "Copy of "+a.Title, a.Description, html, a.Capabilities)
+	na, _, err := s.opCreatePage(&Principal{User: ss.User, Label: "user:" + ss.User.Email}, a.Kind, "Copy of "+a.Title, a.Description, html, texts, a.Capabilities)
 	if err != nil {
 		code := 400
 		if oe, ok := err.(*opError); ok && oe.Code == "not_permitted" {

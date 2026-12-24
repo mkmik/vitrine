@@ -76,7 +76,12 @@
   // like a browser's inspector: the element under the pointer (hov), or the
   // one up steps around it (the arrow keys). Over an item it starts there.
   var hov = null, up = 0;
-  function under(e) { var t = e.target; return t && t.nodeType === 1 && !(layer && layer.contains(t)) ? t : null; }
+  function under(e) {
+    var t = e.target;
+    if (!t || t.nodeType !== 1 || layer && layer.contains(t)) return null;
+    var b = t.closest('live-text > .lt'); // live text (flow.js): its box; its words have comments of their own
+    return b ? b.parentElement : t;
+  }
   function cur() {
     for (var t = hov, i = 0; t && i < up && t.parentElement; i++) t = t.parentElement;
     return t && t.isConnected && anchor(t) ? t : null;

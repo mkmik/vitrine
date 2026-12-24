@@ -134,6 +134,13 @@ func (s *Store) liveAppend(id string, ops []liveLogged, snapRev int, snap *liveS
 		return err
 	}
 	defer tx.Rollback()
+	if err := liveAppend(tx, id, ops, snapRev, snap); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func liveAppend(tx *Tx, id string, ops []liveLogged, snapRev int, snap *liveSnap) error {
 	t := now()
 	for _, l := range ops {
 		if _, err := tx.Exec(`INSERT INTO live_ops(artifact_id, rev, sess, seq, op, author, created_at) VALUES(?,?,?,?,?,?,?)`,
@@ -153,7 +160,7 @@ func (s *Store) liveAppend(id string, ops []liveLogged, snapRev int, snap *liveS
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // liveAt rebuilds a document as it was at rev, from the newest snapshot
@@ -202,7 +209,9 @@ type liveCursor struct {
 
 type liveDoc struct {
 	mu      sync.Mutex
-	id      string
+	id      string // its key: the artifact's id, or "<artifact id>/<flow>" (flows.go)
+	aid     string
+	flow    string // of a page; "": a live document
 	m       *LModel
 	rev     int
 	seqs    map[string]int
@@ -252,13 +261,30 @@ func (s *Server) liveDoc(id string) (*liveDoc, error) {
 	}
 }
 
-// liveWaitLoad waits for a load of id under way, if any.
-func (s *Server) liveWaitLoad(id string) {
-	s.live.mu.Lock()
-	ch := s.live.loading[id]
-	s.live.mu.Unlock()
-	if ch != nil {
-		<-ch
+// liveDocsOf lists the live texts of artifact aid that are in memory, its
+// flows' too, once those being loaded are.
+// ponytail: looks at every loaded text of every artifact; an index by artifact if that shows
+func (s *Server) liveDocsOf(aid string) []*liveDoc {
+	mine := func(key string) bool { return key == aid || strings.HasPrefix(key, aid+"/") }
+	for {
+		var ds []*liveDoc
+		var load chan struct{}
+		s.live.mu.Lock()
+		for k, d := range s.live.docs {
+			if mine(k) {
+				ds = append(ds, d)
+			}
+		}
+		for k, ch := range s.live.loading {
+			if mine(k) {
+				load = ch
+			}
+		}
+		s.live.mu.Unlock()
+		if load == nil {
+			return ds
+		}
+		<-load
 	}
 }
 
@@ -276,18 +302,30 @@ func (s *Server) liveLoad(id string, done chan struct{}) (d *liveDoc, err error)
 		s.live.mu.Unlock()
 		close(done)
 	}()
-	a, err := s.st.artifact(id)
+	aid, flow, _ := strings.Cut(id, "/")
+	a, err := s.st.artifact(aid)
 	if err != nil {
 		return nil, err
 	}
-	if a.Kind != kindLive {
-		return nil, oerr("invalid_argument", "%s is not a live document", id)
+	var md string // the newest version's words
+	switch {
+	case flow != "" && a.Kind == kindHTML:
+		texts, err := flowTexts(s.st.db, aid, a.Head, flow)
+		if err != nil {
+			return nil, err
+		}
+		has := false
+		if md, has = texts[flow]; !has {
+			return nil, errNotFound
+		}
+	case flow == "" && a.Kind == kindLive:
+		if md, err = s.st.versionHTML(id, a.Head); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, oerr("invalid_argument", "%s is not a live document", aid)
 	}
-	d = &liveDoc{id: id, conns: map[*wsConn]*liveCursor{}, agents: map[string]*liveCursor{}, used: time.Now()}
-	md, err := s.st.versionHTML(id, a.Head)
-	if err != nil {
-		return nil, err
-	}
+	d = &liveDoc{id: id, aid: aid, flow: flow, conns: map[*wsConn]*liveCursor{}, agents: map[string]*liveCursor{}, used: time.Now()}
 	start := liveFromMarkdown(md)
 	d.cpMD = start.markdown() // as markdown() writes it, to compare with (set again below)
 	m, seqs, rev, err := s.st.liveAt(id, maxCounter)
@@ -381,6 +419,23 @@ func (s *Server) commitAs(d *liveDoc, ops []pushOp, by, owner string, server boo
 	if d.broken.Load() {
 		return nil, nil, errors.New("the document was closed, load it again")
 	}
+	logged, rejects := s.plan(d, ops, owner, server)
+	if len(logged) == 0 {
+		return nil, rejects, nil
+	}
+	snap := d.snapDue()
+	if err := s.st.liveAppend(d.id, logged, d.rev, snap); err != nil {
+		// the copy is ahead of the store: drop it, views load it again
+		s.liveDrop(d)
+		return nil, nil, err
+	}
+	d.committed(logged, snap, by)
+	return logged, rejects, nil
+}
+
+// plan is commitAs up to the store: d has the operations it returns, which
+// are still to be stored and then sent (committed), or d dropped.
+func (s *Server) plan(d *liveDoc, ops []pushOp, owner string, server bool) ([]liveLogged, []pushReject) {
 	var logged []liveLogged
 	var rejects []pushReject
 	limit := s.liveLimit()
@@ -512,18 +567,19 @@ func (s *Server) commitAs(d *liveDoc, ops []pushOp, by, owner string, server boo
 			d.owners[sess] = owner
 		}
 	}
-	if len(logged) == 0 {
-		return nil, rejects, nil
+	return logged, rejects
+}
+
+// snapDue is the snapshot to store with the operations up to d.rev, if it is time for one.
+func (d *liveDoc) snapDue() *liveSnap {
+	if d.rev/liveSnapEvery == d.snapRev/liveSnapEvery {
+		return nil
 	}
-	var snap *liveSnap
-	if d.rev/liveSnapEvery > d.snapRev/liveSnapEvery {
-		snap = &liveSnap{Runs: rawRuns(d.m), Seqs: copySeqs(d.seqs)}
-	}
-	if err := s.st.liveAppend(d.id, logged, d.rev, snap); err != nil {
-		// the copy is ahead of the store: drop it, views load it again
-		s.liveDrop(d)
-		return nil, nil, err
-	}
+	return &liveSnap{Runs: rawRuns(d.m), Seqs: copySeqs(d.seqs)}
+}
+
+// committed: logged is stored, with snap. It is sent to every view.
+func (d *liveDoc) committed(logged []liveLogged, snap *liveSnap, by string) {
 	if snap != nil {
 		d.snapRev = d.rev
 	}
@@ -547,11 +603,19 @@ func (s *Server) commitAs(d *liveDoc, ops []pushOp, by, owner string, server boo
 	if by != "" && !contains(d.authors, by) {
 		d.authors = append(d.authors, by)
 	}
-	b, _ := json.Marshal(map[string]any{"ev": "live.ops", "ops": logged})
+	b, _ := json.Marshal(d.event("live.ops", map[string]any{"ops": logged}))
 	for c := range d.conns {
 		c.pushRaw(b)
 	}
-	return logged, rejects, nil
+}
+
+// event is a message to d's views: it names the flow, on a page.
+func (d *liveDoc) event(ev string, m map[string]any) map[string]any {
+	m["ev"] = ev
+	if d.flow != "" {
+		m["flow"] = d.flow
+	}
+	return m
 }
 
 func contains(xs []string, x string) bool {
@@ -574,24 +638,33 @@ func copySeqs(m map[string]int) map[string]int {
 // serverOps commits operations the server wrote (agents, restores): all
 // of them or, if one would fail, none.
 func (s *Server) serverOps(d *liveDoc, w *opWriter, ops []LOp, by string) ([]liveLogged, error) {
+	logged, rejects, err := s.commit(d, serverPushes(w, ops), by, true)
+	if err != nil {
+		return nil, err
+	}
+	return logged, refused(rejects)
+}
+
+func serverPushes(w *opWriter, ops []LOp) []pushOp {
 	ops = splitSpans(ops)
 	pushes := make([]pushOp, len(ops))
 	for i := range ops {
 		raw, _ := json.Marshal(&ops[i])
 		pushes[i] = pushOp{Sess: w.sess, Seq: i + 1, Op: raw, G: 1} // one edit: all or none
 	}
-	logged, rejects, err := s.commit(d, pushes, by, true)
-	if err != nil {
-		return nil, err
-	}
+	return pushes
+}
+
+// refused is why operations the server wrote were refused, if they were.
+func refused(rejects []pushReject) error {
 	if len(rejects) > 0 {
 		r := rejects[0]
 		if r.code == "too_large" {
-			return nil, oerr(r.code, "%s", r.Error)
+			return oerr(r.code, "%s", r.Error)
 		}
-		return nil, oerr(r.code, "operation %d: %s", r.Seq-1, r.Error)
+		return oerr(r.code, "operation %d: %s", r.Seq-1, r.Error)
 	}
-	return logged, nil
+	return nil
 }
 
 // ---- WebSocket messages ----
@@ -601,6 +674,9 @@ func (s *Server) liveCursors(d *liveDoc, to *wsConn) []*liveCursor {
 	for c, cur := range d.conns {
 		if c != to && cur.A != "" {
 			x := *cur
+			if d.flow != "" && !c.maySayName() {
+				x.Name = ""
+			}
 			out = append(out, &x)
 		}
 	}
@@ -627,7 +703,7 @@ func (s *Server) broadcastCursors(d *liveDoc, skip *wsConn) {
 		if own.A != "" {
 			peers = slices.DeleteFunc(slices.Clone(all), func(x *liveCursor) bool { return x.Peer == own.Peer })
 		}
-		c.push(map[string]any{"ev": "live.cursors", "peers": peers})
+		c.push(d.event("live.cursors", map[string]any{"peers": peers}))
 	}
 }
 
@@ -647,7 +723,7 @@ func (s *Server) liveRemoveConn(d *liveDoc, c *wsConn) {
 func (s *Server) liveDrop(d *liveDoc) {
 	d.broken.Store(true)
 	for c := range d.conns {
-		c.push(map[string]any{"ev": "live.reset"})
+		c.push(d.event("live.reset", map[string]any{}))
 	}
 	d.conns = map[*wsConn]*liveCursor{}
 	s.live.mu.Lock()
@@ -657,19 +733,15 @@ func (s *Server) liveDrop(d *liveDoc) {
 	s.live.mu.Unlock()
 }
 
-// liveForget drops a deleted artifact's live copy, so nothing writes to it.
+// liveForget drops a deleted artifact's live copies, so nothing writes to them.
 func (s *Server) liveForget(id string) {
-	s.liveWaitLoad(id) // one that read the artifact before it went: it finishes, then goes
-	s.live.mu.Lock()
-	d := s.live.docs[id]
-	s.live.mu.Unlock()
-	if d != nil {
+	for _, d := range s.liveDocsOf(id) { // one whose load read the artifact before it went finishes, then goes
 		d.mu.Lock()
 		s.liveDrop(d)
 		d.mu.Unlock()
 	}
 	// a push that took d.mu before us stored its rows after the delete; none can now (no artifact to load)
-	if err := s.st.liveRemove(id); err != nil {
+	if err := liveRemove(s.st.db, id); err != nil {
 		log.Printf("live %s: removing after delete: %v", id, err)
 	}
 }
@@ -691,20 +763,16 @@ func (s *Server) liveAdmit(d *liveDoc, ops []pushOp, by string) int {
 	return len(ops)
 }
 
-// liveLeave forgets a view's cursor when it closes or loads another page.
+// liveLeave takes a view out of its live texts when it closes or loads another page.
 func (s *Server) liveLeave(c *wsConn) {
-	if !c.isLive {
+	if c.kind == kindMarkdown {
 		return
 	}
-	s.live.mu.Lock()
-	d := s.live.docs[c.aid]
-	s.live.mu.Unlock()
-	if d == nil {
-		return
+	for _, d := range s.liveDocsOf(c.aid) {
+		d.mu.Lock()
+		s.liveRemoveConn(d, c)
+		d.mu.Unlock()
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	s.liveRemoveConn(d, c)
 }
 
 // liveKey is whom a connection's rate limits count: its user, or for
@@ -714,6 +782,13 @@ func liveKey(c *wsConn) string {
 		return c.user.ID
 	}
 	return "ip:" + c.ip
+}
+
+// maySayName: may the page c shows know who its viewers are? Its own scripts see its flows' cursors.
+func (c *wsConn) maySayName() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.caps.UserScope("profile")
 }
 
 func (c *wsConn) access() Access {
@@ -733,9 +808,13 @@ func (c *wsConn) live(m *wsMsg) {
 		c.reply(m.ID, nil, dbErr("not_permitted", "this view shows a fixed version"))
 		return
 	}
-	d, err := s.liveDoc(c.aid)
+	if (m.Flow != "") != (c.kind == kindHTML) || m.Flow != "" && !flowRE.MatchString(m.Flow) {
+		c.reply(m.ID, nil, dbErr("invalid_argument", "no such live text"))
+		return
+	}
+	d, err := s.liveDoc(flowKey(c.aid, m.Flow))
 	if err == errNotFound {
-		c.reply(m.ID, nil, dbErr("not_found", "the document was deleted"))
+		c.reply(m.ID, nil, dbErr("not_found", "it was deleted, or the page has no such text"))
 		return
 	}
 	if err != nil {
@@ -762,6 +841,18 @@ func (c *wsConn) live(m *wsMsg) {
 		c.reply(m.ID, nil, dbErr("unavailable", "the document was closed, try again"))
 		return
 	}
+	if d.flow != "" && d.conns[c] == nil {
+		// under d.mu: what takes the page's place for this flow waits for it, and then sends viewers out (writeHTML)
+		if err := s.flowNow(d.aid, acc, d.flow); err != nil {
+			// "not_found" makes the browser give up on the text: not for a store that fails for a moment
+			if _, ok := errors.AsType[*opError](err); ok || errors.Is(err, errNotFound) {
+				c.reply(m.ID, nil, dbErr("not_found", "the page has no flow %q", d.flow))
+			} else {
+				c.reply(m.ID, nil, dbErr("unavailable", "the page could not be read, try again"))
+			}
+			return
+		}
+	}
 	switch m.Op {
 	case "live.leave":
 		s.liveRemoveConn(d, c)
@@ -771,18 +862,25 @@ func (c *wsConn) live(m *wsMsg) {
 			c.reply(m.ID, nil, dbErr("invalid_argument", "at most %d sessions", liveJoinSessions))
 			return
 		}
-		if !s.allow("join:"+liveKey(c), 1, 5) {
+		rate, burst := 1.0, 5.0
+		if d.flow != "" { // a page joins all its flows as it opens
+			rate, burst = 5, 3*maxFlows
+		}
+		if !s.allow("join:"+liveKey(c), rate, burst) {
 			c.reply(m.ID, nil, dbErr("resource_exhausted", "too many joins, slow down"))
 			return
 		}
-		name, uid := "", ""
-		if c.user != nil {
-			name, uid = c.user.DisplayName(), c.user.ID
-		}
 		if _, in := d.conns[c]; !in {
 			c.mu.Lock()
-			d.conns[c] = &liveCursor{Peer: c.peer, Name: name, UID: uid}
+			cur := &liveCursor{Peer: c.peer}
 			c.mu.Unlock()
+			if c.user != nil {
+				cur.Name = c.user.DisplayName() // on a page, only if it may know (liveCursors)
+				if d.flow == "" {
+					cur.UID = c.user.ID
+				}
+			}
+			d.conns[c] = cur
 		}
 		d.used = time.Now()
 		out := map[string]any{"rev": d.rev, "cursors": s.liveCursors(d, c),
@@ -799,7 +897,8 @@ func (c *wsConn) live(m *wsMsg) {
 		}
 		// the operations since, if they are all in memory; viewers get the
 		// state instead: operations can hold text deleted before they came
-		if n := len(d.recent); since >= 0 && since <= d.rev && (since == d.rev || n > 0 && d.recent[0].Rev <= since+1 && acc.Level >= lvEdit) {
+		history := acc.Level >= lvEdit && d.flow == "" // not a page's scripts either, whoever looks at it
+		if n := len(d.recent); since >= 0 && since <= d.rev && (since == d.rev || n > 0 && d.recent[0].Rev <= since+1 && history) {
 			ops := []liveLogged{}
 			for _, l := range d.recent {
 				if l.Rev > since {
@@ -807,7 +906,7 @@ func (c *wsConn) live(m *wsMsg) {
 				}
 			}
 			out["ops"] = ops
-		} else if acc.Level >= lvEdit {
+		} else if history {
 			out["state"] = d.m.state()
 		} else {
 			out["state"] = d.m.redacted() // deleted text is history, which viewers don't see
@@ -828,14 +927,18 @@ func (c *wsConn) live(m *wsMsg) {
 			return
 		}
 		k := s.liveAdmit(d, m.Ops, "uid:"+c.user.ID)
-		_, rejects, err := s.commitAs(d, m.Ops[:k], "user:"+c.user.Email, "uid:"+c.user.ID, false)
+		by := "user:" + c.user.Email
+		if d.flow != "" { // the page's own scripts could have sent it too
+			by += " (through the page)"
+		}
+		_, rejects, err := s.commitAs(d, m.Ops[:k], by, "uid:"+c.user.ID, false)
 		if err != nil {
 			log.Printf("live %s: %v", d.id, err)
 			c.reply(m.ID, nil, dbErr("unavailable", "the edit was not saved, try again"))
 			return
 		}
 		for _, r := range rejects {
-			c.push(map[string]any{"ev": "live.reject", "sess": r.Sess, "seq": r.Seq, "error": r.Error})
+			c.push(d.event("live.reject", map[string]any{"sess": r.Sess, "seq": r.Seq, "error": r.Error}))
 		}
 		if k < len(m.Ops) { // the rest is kept, and sent again in a while
 			c.reply(m.ID, nil, dbErr("resource_exhausted", "too many new editing sessions, try again later"))
@@ -922,13 +1025,6 @@ func (s *Server) checkpoint(d *liveDoc, note string) error {
 		d.changed, d.authors = time.Time{}, nil
 		return nil
 	}
-	a, err := s.st.artifact(d.id)
-	if err == errNotFound {
-		s.liveDrop(d)
-	}
-	if err != nil {
-		return err
-	}
 	by := strings.Join(d.authors, ", ")
 	if by == "" {
 		by = "live"
@@ -936,32 +1032,27 @@ func (s *Server) checkpoint(d *liveDoc, note string) error {
 	if note == "" {
 		note = "live edits to r" + strconv.Itoa(d.rev)
 	}
-	na, err := s.st.writeVersion(d.id, a.Head, md, nil, nil, by, note)
+	html, texts := &md, map[string]string(nil)
+	if d.flow != "" {
+		html, texts = nil, map[string]string{d.flow: md}
+		note = d.flow + ": " + note
+	}
+	na, err := s.st.writePage(d.aid, anyBase, html, texts, nil, nil, by, note)
+	if err == errNotFound {
+		s.liveDrop(d)
+		return err
+	}
 	if err != nil {
 		log.Printf("live %s: checkpoint: %v", d.id, err)
 		return err
 	}
-	d.cpMD, d.changed, d.authors = md, time.Time{}, nil
+	d.saved(md)
 	s.hub.artifactChanged(na)
 	return nil
 }
 
-// liveSettle writes a live document's unsaved edits as a version, so its
-// head (what viewers may read) holds nothing deleted since, then runs then
-// before anyone can edit again. Loading it finds edits a crash left unsaved.
-func (s *Server) liveSettle(id string, then func() error) error {
-	d, err := s.liveLock(id)
-	if err != nil {
-		return err
-	}
-	defer d.mu.Unlock()
-	if !d.changed.IsZero() {
-		if err := s.checkpoint(d, ""); err != nil {
-			return err
-		}
-	}
-	return then()
-}
+// saved notes that the newest version says md, which d does. The caller holds d.mu.
+func (d *liveDoc) saved(md string) { d.cpMD, d.changed, d.authors = md, time.Time{}, nil }
 
 // ---- what other parts of the server ask of live documents ----
 
@@ -977,15 +1068,16 @@ func (s *Server) liveMarkdown(id string) (string, error) {
 }
 
 // threadEnds are the first and last characters of the open threads on a
-// live document, read before its lock is taken: a thread added meanwhile
+// live text, read before its lock is taken: a thread added meanwhile
 // isn't in them. ponytail: if they can't be read, no thread's words are kept first.
 func (s *Server) threadEnds(id string) [][2]lid {
-	cs, _ := s.st.comments(id)
+	aid, flow, _ := strings.Cut(id, "/")
+	cs, _ := s.st.comments(aid)
 	var out [][2]lid
 	for _, c := range cs {
 		a, ok := parseLID(c.A)
 		b, ok2 := parseLID(c.B)
-		if c.Parent == "" && c.Resolved == 0 && ok && ok2 { // open ones
+		if c.Flow == flow && c.Parent == "" && c.Resolved == 0 && ok && ok2 { // open ones
 			out = append(out, [2]lid{a, b})
 		}
 	}
@@ -1007,7 +1099,7 @@ func (s *Server) liveReplace(id, md, by, note string, baseRev, baseHead *int) (i
 			Data: map[string]any{"rev": d.rev}}
 	}
 	if baseHead != nil {
-		a, err := s.st.artifact(id)
+		a, err := s.st.artifact(d.aid)
 		if err != nil {
 			return 0, err
 		}
@@ -1257,10 +1349,18 @@ func (s *Server) liveUpdate(p *Principal, id string, steps []UpdateOp) (map[stri
 	if last != "" {
 		k, _ := blockAt(bs, last)
 		end := lastItem(bs, k)
-		d.agents[p.Label] = &liveCursor{Peer: "agent-" + w.sess, Name: agentName(p.Label), A: bs[k].id.String(), H: end.String(), Agent: true, until: time.Now().Add(liveAgentCursor)}
+		name := agentName(p.Label)
+		if d.flow != "" { // the page's own scripts see it (live.join), and a token's name can say whose it is
+			name = "Agent"
+		}
+		d.agents[p.Label] = &liveCursor{Peer: "agent-" + w.sess, Name: name, A: bs[k].id.String(), H: end.String(), Agent: true, until: time.Now().Add(liveAgentCursor)}
 		s.broadcastCursors(d, nil)
 	}
-	return map[string]any{"id": id, "url": s.artifactURL(id), "rev": d.rev, "results": results}, nil
+	out := map[string]any{"id": d.aid, "url": s.artifactURL(d.aid), "rev": d.rev, "results": results}
+	if d.flow != "" {
+		out["flow"] = d.flow
+	}
+	return out, nil
 }
 
 // touchedBlocks lists the visible blocks an op list wrote to, in order:
@@ -1327,7 +1427,7 @@ func livePage(title, nonce string) string {
 	b.Write(css)
 	b.Write(lcss)
 	b.WriteString(`</style></head><body class="live"><div class="lbar" id="lbar" hidden></div><main class="md" id="doc"><p class="loading">Loading…</p></main>`)
-	for _, f := range []string{"pm.js", "live_model.js", "comments.js", "live.js"} {
+	for _, f := range []string{"pm.js", "live_model.js", "live_core.js", "comments.js", "live.js"} {
 		js, _ := webFS.ReadFile("web/" + f)
 		b.WriteString(`<script nonce="` + nonce + `">`)
 		b.WriteString(strings.ReplaceAll(string(js), "</script", "<\\/script"))

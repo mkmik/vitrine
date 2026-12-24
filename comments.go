@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -46,6 +47,7 @@ type Comment struct {
 	End       int    `json:"-"`
 	A         string `json:"a,omitempty"`        // on a live document (Version 0): the words' first and last character; on a page: see pathRE
 	B         string `json:"b,omitempty"`        // on a page: the data-vitrine-key of the item it is on, which the page's script draws
+	Flow      string `json:"flow,omitempty"`     // on a live text of a page (flows.go): its name; A and B are then as on a live document
 	At        *int   `json:"at,omitempty"`       // on an html page: the ordinal of its element in the version asked about
 	Resolved  int64  `json:"resolved,omitempty"` // when the thread was resolved; 0 = open
 	Edited    int64  `json:"edited,omitempty"`   // when the body was last changed; 0 = never
@@ -74,12 +76,12 @@ const (
 // ---- store ----
 
 const commentCols = `c.id, c.parent_id, c.author_id, COALESCE(u.name, ''), COALESCE(u.email, ''), c.body, c.version,
-	c.quote, c.src_start, c.src_end, c.anchor_a, c.anchor_b, c.resolved_at, c.edited_at, c.created_at`
+	c.quote, c.src_start, c.src_end, c.anchor_a, c.anchor_b, c.flow, c.resolved_at, c.edited_at, c.created_at`
 
 func scanComment(sc interface{ Scan(...any) error }) (Comment, error) {
 	var c Comment
 	var name, email string
-	err := sc.Scan(&c.ID, &c.Parent, &c.AuthorID, &name, &email, &c.Body, &c.Version, &c.Quote, &c.Start, &c.End, &c.A, &c.B, &c.Resolved, &c.Edited, &c.CreatedAt)
+	err := sc.Scan(&c.ID, &c.Parent, &c.AuthorID, &name, &email, &c.Body, &c.Version, &c.Quote, &c.Start, &c.End, &c.A, &c.B, &c.Flow, &c.Resolved, &c.Edited, &c.CreatedAt)
 	c.Author = (&User{Name: name, Email: email}).DisplayName()
 	return c, err
 }
@@ -129,8 +131,8 @@ func (s *Store) addComment(aid string, c *Comment) error {
 		c.ID = newCommentID()
 	}
 	c.CreatedAt = now()
-	_, err := s.db.Exec(`INSERT INTO comments(id, artifact_id, parent_id, author_id, body, version, quote, src_start, src_end, anchor_a, anchor_b, resolved_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)`, c.ID, aid, c.Parent, c.AuthorID, c.Body, c.Version, c.Quote, c.Start, c.End, c.A, c.B, c.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO comments(id, artifact_id, parent_id, author_id, body, version, quote, src_start, src_end, anchor_a, anchor_b, flow, resolved_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)`, c.ID, aid, c.Parent, c.AuthorID, c.Body, c.Version, c.Quote, c.Start, c.End, c.A, c.B, c.Flow, c.CreatedAt)
 	return err
 }
 
@@ -141,10 +143,11 @@ func newCommentID() string {
 }
 
 // onlyAnchors: did every version after from, up to to, only add a thread's
-// id to an element? Then the elements' ordinals in from are still right.
+// id to an element, or change the words of the page's flows (which are not
+// in its HTML)? Then the elements' ordinals in from are still right.
 func (s *Store) onlyAnchors(aid string, from, to int) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM versions WHERE artifact_id=? AND n>? AND n<=? AND note=?`, aid, from, to, anchorNote).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM versions WHERE artifact_id=? AND n>? AND n<=? AND (note=? OR length(html)=0)`, aid, from, to, anchorNote).Scan(&n)
 	return n == to-from, err
 }
 
@@ -414,11 +417,15 @@ func (s *Server) apiComments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for i := range cs {
-			if at, ok := els[cs[i].ID]; ok && cs[i].Parent == "" {
+			if at, ok := els[cs[i].ID]; ok && cs[i].Parent == "" && cs[i].Flow == "" { // (a page may name one on its words: their quote is not for its scripts)
 				cs[i].At = &at
 			} else {
 				cs[i].Gone = cs[i].Parent == ""
 			}
+		}
+		if err := s.placeInFlows(a, acc, cs); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
 		}
 	} else if err := s.st.placeAll(a.ID, n, cs); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -442,7 +449,8 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		Quote   string `json:"quote"`
 		A       string `json:"a"` // on a live document, in place of version, start, end and quote; on a page, see Comment.A
 		B       string `json:"b"`
-		At      *int   `json:"at"` // on an html page, in place of start and end: the element's ordinal in version
+		At      *int   `json:"at"`   // on an html page, in place of start and end: the element's ordinal in version
+		Flow    string `json:"flow"` // or on words of this live text of it, with A and B as on a live document, and quote
 	}
 	if err := readBody(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -456,7 +464,7 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 429, map[string]string{"error": "too many comments, wait a little"})
 		return
 	}
-	if c.Parent == "" && a.Kind == kindHTML {
+	if c.Parent == "" && a.Kind == kindHTML && req.Flow == "" {
 		if req.At == nil {
 			writeJSON(w, 400, map[string]string{"error": "pick an element of the page to comment on"})
 			return
@@ -473,7 +481,13 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		if !s.anchorHTML(w, ss, a, c, req.Version, *req.At, req.Quote) {
 			return
 		}
-	} else if c.Parent == "" && a.Kind == kindLive {
+	} else if c.Parent == "" && (a.Kind == kindLive || a.Kind == kindHTML) {
+		if a.Kind == kindLive {
+			req.Flow = ""
+		} else if err := s.flowFor(a, acc, a.Head, req.Flow); err != nil {
+			writeJSON(w, 404, map[string]string{"error": "the page has no such text any more"})
+			return
+		}
 		// The editor sends the words' first and last character. They are the
 		// server's once the editor's edits are: it sends them after those.
 		la, ok := parseLID(req.A)
@@ -482,7 +496,7 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "select up to 10000 characters of the document to comment on"})
 			return
 		}
-		d, err := s.liveLock(a.ID)
+		d, err := s.liveLock(flowKey(a.ID, req.Flow))
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -490,7 +504,7 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 		q, ok := d.m.span(la, lb)
 		ok = ok && d.m.visibleChar(la) && d.m.visibleChar(lb)
 		d.mu.Unlock()
-		if !ok {
+		if !ok || req.Flow != "" && s.flowNow(a.ID, acc, req.Flow) != nil {
 			writeJSON(w, 409, map[string]string{"error": "that text changed meanwhile; select it again"})
 			return
 		}
@@ -498,7 +512,12 @@ func (s *Server) apiCommentAdd(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "select up to 10000 characters of the document to comment on"})
 			return
 		}
-		c.Version, c.A, c.B, c.Quote = 0, la.String(), lb.String(), q
+		// what the person was shown as the words came from the page, whose scripts may have made it up
+		if a.Kind == kindHTML && q != req.Quote {
+			writeJSON(w, 409, map[string]string{"error": "The words picked are other ones now: look at them again, then send.", "quote": q})
+			return
+		}
+		c.Version, c.A, c.B, c.Quote, c.Flow = 0, la.String(), lb.String(), q, req.Flow
 	} else if c.Parent == "" {
 		// The page sends the version it shows, where the words are in its text,
 		// and the words. Page and server read the text alike, so the words must
@@ -609,7 +628,7 @@ func (s *Server) anchorHTML(w http.ResponseWriter, ss *Session, a *Artifact, c *
 			writeJSON(w, 409, map[string]string{"error": "the page is as big as a page may be: it takes no more comments"})
 			return false
 		}
-		na, err := s.st.writeVersion(a.ID, a.Head, html, nil, nil, "user:"+ss.User.Email, anchorNote)
+		na, err := s.writeHTML(a, a.Head, html, nil, nil, "user:"+ss.User.Email, anchorNote)
 		if err == errConflict && try < 5 { // an agent's write came first: see whether it moved anything
 			*a = *na
 			continue
@@ -629,30 +648,44 @@ func (s *Server) anchorHTML(w http.ResponseWriter, ss *Session, a *Artifact, c *
 	}
 }
 
-// pageAnchors says which element of version n of page aid holds each thread
-// (threadElements). Versions never change, and a new thread has every viewer
-// ask at once: the last few are kept.
+// pageTags is what vitrine reads from the tags of a page.
+type pageTags struct {
+	threads map[string]int // which element holds each thread (threadElements)
+	flows   []string       // the live texts it has a place for (flowsIn)
+}
+
+// pageTags reads the tags of version n of page aid. Versions never change,
+// and a new thread has every viewer ask at once: the last few are kept.
 // ponytail: emptied when full; an LRU if they ever miss
-func (s *Store) pageAnchors(aid string, n int) (map[string]int, error) {
-	k := aid + "/" + strconv.Itoa(n)
-	s.anchorsMu.Lock()
-	m, ok := s.anchors[k]
-	s.anchorsMu.Unlock()
-	if ok {
-		return m, nil
-	}
-	src, err := s.versionHTML(aid, n)
+func (s *Store) pageTags(aid string, n int) (pageTags, error) {
+	v, err := htmlVersion(s.db, aid, n) // the same for every version that changed only words
 	if err != nil {
-		return nil, err
+		return pageTags{}, err
 	}
-	m = threadElements(src)
-	s.anchorsMu.Lock()
-	defer s.anchorsMu.Unlock()
-	if s.anchors == nil || len(s.anchors) >= 64 {
-		s.anchors = map[string]map[string]int{}
+	k := aid + "/" + strconv.Itoa(v)
+	s.tagsMu.Lock()
+	t, ok := s.tags[k]
+	s.tagsMu.Unlock()
+	if ok {
+		return t, nil
 	}
-	s.anchors[k] = m
-	return m, nil
+	src, err := s.versionHTML(aid, v)
+	if err != nil {
+		return pageTags{}, err
+	}
+	t = pageTags{threadElements(src), flowsIn(src)}
+	s.tagsMu.Lock()
+	defer s.tagsMu.Unlock()
+	if s.tags == nil || len(s.tags) >= 64 {
+		s.tags = map[string]pageTags{}
+	}
+	s.tags[k] = t
+	return t, nil
+}
+
+func (s *Store) pageAnchors(aid string, n int) (map[string]int, error) {
+	t, err := s.pageTags(aid, n)
+	return t.threads, err
 }
 
 // warnDropped tells the agent that wrote the head of page a which open
@@ -677,7 +710,7 @@ func (s *Server) warnDropped(a *Artifact, out map[string]any) {
 	for _, c := range cs {
 		_, before := was[c.ID]
 		_, after := now[c.ID]
-		if c.Parent == "" && c.Resolved == 0 && before && !after {
+		if c.Parent == "" && c.Flow == "" && c.Resolved == 0 && before && !after {
 			gone = append(gone, c.ID)
 		}
 	}
@@ -687,10 +720,58 @@ func (s *Server) warnDropped(a *Artifact, out map[string]any) {
 	}
 }
 
+// placeInFlows says which threads on the live texts of page a are on words
+// that changed or are gone (their text has no place on the page: gone too).
+func (s *Server) placeInFlows(a *Artifact, acc Access, cs []Comment) error {
+	var tags pageTags
+	models := map[string]*LModel{}
+	for i := range cs {
+		c := &cs[i]
+		if c.Flow == "" || c.Parent != "" {
+			continue
+		}
+		m, ok := models[c.Flow]
+		if !ok {
+			if tags.flows == nil {
+				var err error
+				if tags, err = s.st.pageTags(a.ID, a.Head); err != nil {
+					return err
+				}
+			}
+			if slices.Contains(tags.flows, c.Flow) {
+				d, err := s.liveLock(flowKey(a.ID, c.Flow))
+				if err != nil {
+					return err
+				}
+				m = d.m.clone()
+				d.mu.Unlock()
+				if s.flowNow(a.ID, acc, c.Flow) != nil {
+					m = nil
+				}
+			}
+			models[c.Flow] = m // nil: no place
+		}
+		c.Gone, c.Changed = true, false
+		if m == nil && acc.Level < lvEdit {
+			c.Quote = "" // its words are for editors only now
+		}
+		la, ok := parseLID(c.A)
+		lb, ok2 := parseLID(c.B)
+		if m != nil && ok && ok2 {
+			q, _ := m.span(la, lb)
+			c.Gone, c.Changed = q == "", q != "" && q != c.Quote
+		}
+	}
+	return nil
+}
+
 // pageThread is an open thread on an html page, as an agent reads it.
 type pageThread struct {
-	ID       string        `json:"id"` // in the data-vitrine-comment of the element it is on
-	Element  string        `json:"element"`
+	ID       string        `json:"id"`                // in the data-vitrine-comment of the element it is on
+	Flow     string        `json:"flow,omitempty"`    // or: it is on words of this live text of the page
+	Words    string        `json:"words,omitempty"`   // the words it was written on
+	Changed  bool          `json:"changed,omitempty"` // they read otherwise now
+	Element  string        `json:"element,omitempty"`
 	Key      string        `json:"key,omitempty"`    // it is on the item the page's script draws with this data-vitrine-key
 	Inside   string        `json:"inside,omitempty"` // it is on an element the page's script made in that one: this CSS selector from it
 	Comments []pageComment `json:"comments"`
@@ -702,22 +783,31 @@ type pageComment struct {
 	At     int64  `json:"created_at"`
 }
 
-// pageThreads lists the open threads on the elements of version n of page
-// aid, in the order they are in the page.
-func (s *Server) pageThreads(aid string, n int) ([]pageThread, error) {
-	cs, err := s.st.comments(aid)
+// pageThreads lists the open threads on version n of page a: on its elements,
+// in the order they are in the page, then on its live texts as they are now.
+func (s *Server) pageThreads(a *Artifact, acc Access, n int) ([]pageThread, error) {
+	cs, err := s.st.comments(a.ID)
 	if err != nil {
 		return nil, err
 	}
-	els, err := s.st.pageAnchors(aid, n)
+	els, err := s.st.pageAnchors(a.ID, n)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.placeInFlows(a, acc, cs); err != nil {
 		return nil, err
 	}
 	by := map[string]*pageThread{}
 	var roots []Comment
 	for _, c := range cs {
-		if _, ok := els[c.ID]; ok && c.Parent == "" && c.Resolved == 0 {
+		if c.Parent != "" || c.Resolved != 0 {
+			continue
+		}
+		if _, ok := els[c.ID]; ok && c.Flow == "" {
 			by[c.ID] = &pageThread{ID: c.ID, Element: c.Quote, Key: c.B, Inside: c.A}
+			roots = append(roots, c)
+		} else if c.Flow != "" && !c.Gone {
+			by[c.ID] = &pageThread{ID: c.ID, Flow: c.Flow, Words: c.Quote, Changed: c.Changed}
 			roots = append(roots, c)
 		}
 	}
@@ -730,7 +820,9 @@ func (s *Server) pageThreads(aid string, n int) ([]pageThread, error) {
 			t.Comments = append(t.Comments, pageComment{c.Author, c.Body, c.CreatedAt})
 		}
 	}
-	slices.SortStableFunc(roots, func(a, b Comment) int { return els[a.ID] - els[b.ID] })
+	slices.SortStableFunc(roots, func(a, b Comment) int {
+		return cmp.Or(cmp.Compare(a.Flow, b.Flow), els[a.ID]-els[b.ID])
+	})
 	out := []pageThread{}
 	for _, c := range roots {
 		out = append(out, *by[c.ID])

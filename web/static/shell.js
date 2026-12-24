@@ -17,9 +17,10 @@
         try { sessionStorage.setItem('vitrine.stale', location.pathname); } catch (x) { }
         location.reload();
       };
-      // a live document's editor shows it as it is now whatever the page says (access changes come by
-      // hello; no access at all, by the socket's refusal below): only the session's token may be newer
-      if (A.kind === 'live' && A.follow && !A.pinned) return api('GET', '/api/me').then(function (j) {
+      // a live document's editor shows it as it is now whatever the page says, and so do a page's flows,
+      // which get a version whenever people stop typing (a newer page and access changes come by hello; no
+      // access at all, by the socket's refusal below): only the session's token may be newer
+      if ((A.kind === 'live' || A.flows) && A.follow && !A.pinned) return api('GET', '/api/me').then(function (j) {
         if ((j.user ? j.user.id : '') !== (boot.user ? boot.user.id : '')) again(); else boot.csrf = j.csrf;
       }, function () { });
       again();
@@ -31,7 +32,9 @@
   // ?embeds=0: a live document with its embeds as code, to fix one that hangs it (docs/live.md)
   var noEmbeds = /[?&]embeds=0(&|$)/.test(location.search);
   var LV = { none: 0, view: 1, interact: 2, edit: 3, owner: 4 };
-  var state = { head: A.head, shown: A.shown, follow: A.follow, level: A.level, pinned: A.pinned, title: A.title,
+  // page: the version whose html the head has: later ones changed only the words in it (flows.go)
+  // flows: the live texts that html has boxes for
+  var state = { head: A.head, page: A.head, flows: A.flows || [], shown: A.shown, follow: A.follow, level: A.level, pinned: A.pinned, title: A.title,
     caps: A.caps || [], capabilities: {}, peer: null, connected: false, gen: 0, nonce: null, pendingHead: 0, updated: A.updated_at };
   var auto = true, mdPos = null, phone = matchMedia('(max-width: 640px)'); // phones hide the toggle: auto-refresh is on there
   try { auto = localStorage.getItem('vitrine.auto') !== '0'; } catch (e) { }
@@ -44,7 +47,7 @@
   // JSON (cut short on the way, say), rejects with the best message there is
   function readJSON(r) {
     return r.json().then(function (j) {
-      if (!r.ok) { var e = new Error((j && j.error && (j.error.message || j.error)) || r.statusText); e.status = r.status; throw e; }
+      if (!r.ok) { var e = new Error((j && j.error && (j.error.message || j.error)) || r.statusText); e.status = r.status; e.data = j; throw e; }
       return j;
     }, function () { throw new Error(r.ok ? 'the server sent an unreadable reply' : r.statusText || 'HTTP ' + r.status); });
   }
@@ -104,21 +107,91 @@
     state.shown = n;
     state.pendingHead = 0;
     docReady = docBusy = false;
+    dropNext();
     if (A.kind === 'html') { PN.frameV = n; pageLeft(); loadPageNotes(); } // the viewer asks, once: the page could post 'ready' in a loop
-    // a refresh reopens where the reader was: documents at the same heading, pages at the same offset
-    var at = '';
-    if (mdPos && mdPos.y > 0) {
-      at = '&vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
-    }
-    if (liveOn && state.connected) wsSend({ op: 'live.leave' }).catch(function () { });
-    liveOn = false; liveGen++; // what the editor asked for, or is about to get, belongs to the page being left
-    // a live document's editor is version 0: the document as it is now
-    var src = '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at + (noEmbeds ? '&embeds=0' : ''); // k: the browser keeps it, see handleFrame
+    if (frame.lives[''] && state.connected) wsSend({ op: 'live.leave' }).catch(function () { }); // (a page's flows are left by its hello)
+    liveGone(frame);
+    frame.lives = Object.create(null); // what the editor asked for, or is about to get, belongs to the page being left
+    frame.flows = n >= state.page && n <= state.head ? state.flows : []; // (they are the newest HTML's)
+    var src = frameSrc(n);
     // the page gets the address bar's #hash (see onHash); a URL that differs from the one shown
     // in its hash only would just scroll the page that is there: a reload gets a new URL
     if (location.hash && frame.src.split('#')[0] === new URL(src, location.href).href) src += '&r=' + Date.now();
     frame.src = src + location.hash;
     render();
+  }
+  function frameSrc(n) {
+    // a refresh reopens where the reader was: documents at the same heading, pages at the same offset
+    var at = '';
+    if (mdPos && mdPos.y > 0) {
+      at = '&vy=' + (mdPos.y | 0) + (mdPos.a ? '&va=' + encodeURIComponent(mdPos.a) + '&vi=' + (mdPos.i | 0) + '&vo=' + (mdPos.o | 0) : '');
+    }
+    // a live document's editor is version 0: the document as it is now
+    return '/c/' + A.id + '/' + (liveNow() ? 0 : n) + '?k=' + A.frame_key + at + (noEmbeds ? '&embeds=0' : ''); // k: the browser keeps it, see handleFrame
+  }
+
+  // ---------------- a new version of a page with flows ----------------
+  // Someone may be typing in it. The new version loads in a frame of its own
+  // over the old one, unseen, and takes its place once its texts are the
+  // server's and nobody has typed for a moment (flow.js, park); the caret
+  // moves along. Only its live texts are served before that: what else it
+  // says (hello, its hash...) waits (held) until it is the page. One that never
+  // says hello (hi) is no page of ours but the browser's error: it is tried again.
+  var next = null, nextT = 0, keepLives = false, HOLD_MS = 60000;
+  try { HOLD_MS = +localStorage.getItem('vitrine.holdMs') || HOLD_MS; } catch (e) { } // (for tests)
+  function loadNext(n, tries) {
+    dropNext();
+    next = frame.cloneNode(false);
+    next.removeAttribute('id'); next.inert = true; // no focus, no pointer
+    next.style.opacity = 0;
+    if (window.CSS && CSS.supports('-moz-appearance', 'none')) next.style.visibility = 'hidden'; // Firefox: inert doesn't keep a page's script from taking the focus
+    next.v = n; next.lives = Object.create(null); next.flows = state.flows; next.held = []; next.hi = false; next.at = Date.now(); next.asked = 0; next.tries = tries || 0;
+    next.addEventListener('load', function () { this.in = true; if (this === frame) onFrameLoad(); });
+    next.src = frameSrc(n) + location.hash;
+    frame.after(next);
+    nextT = setInterval(tryNext, 250);
+  }
+  function dropNext() {
+    clearInterval(nextT);
+    if (next) { next.remove(); liveGone(next); leaveLives(next); if (next.asked) toPage({ t: 'unpark' }); }
+    next = null;
+  }
+  // leaveLives: the socket stays when frame f goes: out of the texts the one shown has no box for
+  function leaveLives(f) { Object.keys(f.lives).forEach(function (k) { if (!frame.lives[k]) wsSend({ op: 'live.leave', flow: k }).catch(function () { }); }); }
+  function tryNext() {
+    var age = Date.now() - next.at, late = age > 10000; // texts that never get there are shown as they are
+    if (!next.hi) { // Firefox and Safari don't tell a failed load from one still on its way: over a slow line it gets longer each time
+      if (age > (next.in ? 2000 : 10000) << next.tries) loadNext(state.head, Math.min(4, next.tries + 1));
+      return;
+    }
+    if (docBusy || !state.connected || !late && !(next.in && Object.values(next.lives).every(function (l) { return l.joined; }))) return;
+    if (!Object.keys(frame.lives).length) return showNext({});
+    // a page that doesn't answer (its scripts are stuck) isn't waited for
+    if (next.asked && Date.now() - next.asked > 5000) return showNext({});
+    next.asked = next.asked || Date.now();
+    toPage({ t: 'park' });
+  }
+  function showNext(m) {
+    var old = frame, had = document.activeElement === old, held = next.held;
+    clearInterval(nextT);
+    frame = next; next = null;
+    frame.inert = false; frame.style.opacity = frame.style.visibility = '';
+    old.remove(); liveGone(old); leaveLives(old); frame.id = 'frame';
+    state.pendingHead = 0;
+    state.shown = state.page <= frame.v ? state.head : frame.v;
+    PN.frameV = frame.v; pageLeft(); loadPageNotes();
+    onFrameLoad();
+    keepLives = true; // its hello starts everything afresh but the texts it has joined
+    held.forEach(fromFrame);
+    sendNotes();
+    if (had) { frame.focus(); if (m.at) toPage({ t: 'caret', at: m.at, a: m.a, h: m.h }); }
+    render();
+  }
+  // openHead shows the newest version
+  function openHead() {
+    if (next && state.page <= next.v) return; // on its way
+    state.pendingHead = 0;
+    if (Object.keys(frame.lives).length && state.connected) loadNext(state.head); else load(state.head);
   }
   function goVersion(n, follow) {
     state.follow = follow;
@@ -128,11 +201,11 @@
   $('auto').addEventListener('change', function (e) {
     auto = e.target.checked;
     try { localStorage.setItem('vitrine.auto', auto ? '1' : '0'); } catch (x) { }
-    if (auto && state.pendingHead && !docBusy) load(state.pendingHead); // else when the comment is done (onDoc)
+    if (auto && state.pendingHead && !docBusy) openHead(); // else when the comment is done (onDoc)
     render();
   });
   $('reload').addEventListener('click', function () { load(state.follow ? state.head : state.shown); });
-  $('badge').addEventListener('click', function () { if (state.pendingHead) load(state.pendingHead); else goVersion(state.head, true); });
+  $('badge').addEventListener('click', function () { if (state.pendingHead && next) load(state.head); else if (state.pendingHead) openHead(); else goVersion(state.head, true); });
   // the title menu's "Copy link": phones hide the bar's button, and a standalone app has no address bar
   $('copyItem').addEventListener('click', function () {
     var label = this.querySelector('span');
@@ -266,7 +339,8 @@
       !phone.matches && document.visibilityState === 'visible' &&
       (!thumb.img || thumb.auto > 0 && thumb.auto < state.shown);
   }
-  frame.addEventListener('load', function () {
+  frame.addEventListener('load', onFrameLoad);
+  function onFrameLoad() {
     var n = state.shown;
     setTimeout(function () {
       if (n !== state.shown || snapping || autoSnap || !wantAutoThumb()) return;
@@ -274,7 +348,7 @@
       toFrame({ t: 'snap', ratio: 0.68, top: true }); // a card's .paper: 91% of a 16:9 box's height by 76% of its width
       setTimeout(function () { if (autoSnap === n) autoSnap = 0; }, 15000);
     }, 3000);
-  });
+  }
   function gotAutoSnap(m) {
     var n = autoSnap;
     autoSnap = 0;
@@ -333,12 +407,19 @@
       ]));
       j.versions.forEach(function (v) {
         ol.appendChild(el('li', { class: v.version === state.shown && !now ? 'cur' : '' }, [
-          el('button', { class: 'link', text: 'v' + v.version + (v.version === j.head ? ' (latest)' : ''), onclick: function () { goVersion(v.version, v.version === j.head && !live); openHistory(); } }),
+          el('button', { class: 'link', text: 'v' + v.version + (v.version === j.head ? ' (latest)' : ''), onclick: function () { goVersion(v.version, v.version === state.head && !live); openHistory(); } }),
           el('span', { class: 'muted small', text: fmtTime(v.created_at) + ' · ' + (v.author || '') + (v.note ? ' · ' + v.note : '') + ' · ' + Math.ceil(v.size / 1024) + ' KB' }),
           v.version !== j.head || live ? el('button', { class: 'small', text: 'Restore', onclick: function () {
             if (!confirm('Make v' + v.version + ' the new latest version?')) return;
-            api('POST', '/api/artifacts/' + A.id + '/restore', { version: v.version }).then(function (r) { goVersion(r.head, true); setTimeout(openHistory, 300); }).catch(function (e) { alert(e.message); });
+            api('POST', '/api/artifacts/' + A.id + '/restore', { version: v.version }).then(function (r) { onPage(r); state.head = Math.max(state.head, r.head); goVersion(r.head, true); setTimeout(openHistory, 300); }).catch(function (e) { alert(e.message); });
           } }) : null
+        ]));
+      });
+      // live texts the page has no box for any more: they are kept, and show again when one with their name comes back
+      (j.unplaced || []).forEach(function (f) {
+        ol.appendChild(el('li', {}, [
+          el('a', { href: '/a/' + A.id + '/source?flow=' + encodeURIComponent(f.flow), target: '_blank', rel: 'noopener', text: 'Text “' + f.flow + '”' }),
+          el('span', { class: 'muted small', text: 'not on the page any more, but kept: ' + (f.starts || '') + (f.chars > 80 ? '…' : '') })
         ]));
       });
     }).catch(function (e) { ol.textContent = e.message; });
@@ -490,16 +571,18 @@
           state.connected = true; state.peer = m.peer; state.uid = m.uid; state.level = m.level; state.title = m.title || state.title; state.caps = m.caps || []; state.capabilities = m.capabilities || {};
           loadNotes(); // changes may have been missed before it (a drop, a late first connection)
           queue.splice(0).forEach(function (s) { ws.send(s); });
+          onPage(m);
           if (m.head > state.head) onHead(m.head);
           render();
           pollSubs.clear(); clearTimeout(pollT); pollT = 0;
           if (helloInfoSent) toFrame({ t: 'ev', ev: 'conn', connected: true, peer: m.peer });
           else if (pendingHello) answerHello();
-          toLive({ t: 'conn', connected: true });
+          eachLive(null, { t: 'conn', connected: true });
           break;
         case 'head':
           if (m.head > state.head) state.updated = Date.now() / 1000;
           if (m.anchor && takeAnchor(m.head)) break;
+          onPage(m);
           state.title = m.title; state.caps = m.caps || state.caps; state.capabilities = m.capabilities || state.capabilities;
           onHead(m.head);
           break;
@@ -513,13 +596,13 @@
           loadNotes();
           break;
         case 'deleted':
-          frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
+          dropNext(); frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
           break;
         case 'db.snap':
           deliverSnap(m.sub, m.doc, m.docs, false);
           break;
         case 'live.ops': case 'live.cursors': case 'live.reject': case 'live.reset':
-          toLive({ t: 'ev', m: m });
+          eachLive(m.flow || '', { t: 'ev', m: m });
           break;
         case 'room.peers': case 'room.msg':
           toFrame({ t: 'ev', ev: m.ev, room: m.room, peers: m.peers, topic: m.topic, data: m.data, from: m.from });
@@ -532,7 +615,7 @@
       wsWait.forEach(function (w) { w.rej({ code: 'unavailable', message: 'connection lost' }); }); wsWait.clear();
       queue = [];
       if (was) toFrame({ t: 'ev', ev: 'conn', connected: false });
-      if (was) toLive({ t: 'conn', connected: false });
+      if (was) eachLive(null, { t: 'conn', connected: false });
       activeSubs.forEach(function (x, k) { pollSubs.add(k); });
       if (pollSubs.size && !pollT) schedulePoll(POLL_MS);
       retryT = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 15000);
@@ -553,11 +636,18 @@
   addEventListener('online', reconnectNow);
   // an open socket keeps the page out of the back/forward cache; onclose reconnects when it is restored
   addEventListener('pagehide', function (e) { if (e.persisted && ws) ws.close(); });
+  // onPage: which version the head's HTML is of, and its flows. Two heads close together may be told in the other order
+  function onPage(m) { if (m.head >= state.head) { state.page = m.page; state.flows = m.flows || []; } }
   function onHead(n) {
     if (n > state.head) state.head = n;
     if (liveNow()) state.shown = state.head; // the editor shows changes as they come: a new version is only a checkpoint
     else if (state.follow && state.head > state.shown) {
-      if ((auto || phone.matches) && !docBusy) load(state.head); else state.pendingHead = state.head;
+      if (state.page <= state.shown) { // so do a page's flows: only words changed, and it shows them
+        if (PN.listV === state.shown) PN.listV = state.head; // (as takeAnchor)
+        state.shown = state.head; loadPageNotes(); // what threads say of their words may differ
+      } else if (next && state.page <= next.v) return render(); // on its way
+      else if ((auto || phone.matches) && !docBusy) openHead();
+      else state.pendingHead = state.head;
     }
     render();
   }
@@ -680,13 +770,21 @@
   }
 
   window.addEventListener('message', function (ev) {
-    if (ev.source !== frame.contentWindow) return;
-    var m = ev.data;
+    var f = ev.source === frame.contentWindow ? frame : next && ev.source === next.contentWindow ? next : null, m = ev.data;
+    if (m && m.__vitrine_l === 1 && m.t === 'save') return liveSave(m); // (a page that is going has no source any more)
+    if (!f || !m) return;
+    if (m.__vitrine_l === 1) { if (A.kind !== 'markdown') onLive(m, f); }
+    else if (f === frame) fromFrame(m);
+    else {
+      if (m.__vitrine === 1 && m.t === 'hello') { next.hi = true; next.contentWindow.postMessage({ __vitrine: 1, t: 'wait' }, '*'); } // it is answered when it is shown
+      if (next.held.length < 1000 && m.__vitrine_open !== 1) next.held.push(m);
+    }
+  });
+  function fromFrame(m) {
     if (m && m.__vitrine_md === 1) { if (typeof m.y === 'number') mdPos = m; return; }
     if (m && m.__vitrine_open === 1 && typeof m.url === 'string') { openOut(m.url); return; }
     if (m && m.__vitrine_hash === 1) { onHash(m.hash); return; }
     if (m && m.__vitrine_c === 1) { if (A.kind === 'markdown' || A.kind === 'live') onDoc(m); return; }
-    if (m && m.__vitrine_l === 1) { if (A.kind === 'live') onLive(m); return; }
     if (m && m.__vitrine_pick === 1) { if (A.kind === 'html') onPick(m); return; }
     if (!m || m.__vitrine !== 1 || typeof m.nonce !== 'string') return;
     if (m.t === 'hello') {
@@ -704,7 +802,8 @@
         setTimeout(function () { if (pendingHello) answerHello(); }, 3000);
       };
       if (first) reply();
-      else wsSend({ op: 'frame.reset' }).then(function (r) { if (r && r.peer) state.peer = r.peer; reply(); }, reply);
+      else wsSend({ op: 'frame.reset', keep: keepLives }).then(function (r) { if (r && r.peer) state.peer = r.peer; reply(); }, reply);
+      keepLives = false;
       return;
     }
     if (m.nonce !== state.nonce) return;
@@ -723,7 +822,7 @@
     } else if (m.t === 'sample.abort') {
       var c = samplesInFlight.get(gen + ':' + m.id); if (c) c.abort();
     }
-  });
+  }
 
   // The page's #hash (web/harden.js) is kept in the address bar, so the link
   // and Copy link open the page where it is: a deck on its slide. A hash
@@ -737,65 +836,134 @@
     if (frame.contentWindow) frame.contentWindow.postMessage({ __vitrine_hash: 1, hash: location.hash }, '*');
   });
 
-  // ---------------- live documents ----------------
-  // The editor (web/live.js) has no network or storage of its own: its
+  // ---------------- live documents, and the flows of pages ----------------
+  // An editor (web/live_core.js) has no network or storage of its own: its
   // messages to the server, and the copy it keeps for the next visit (the
-  // document and the edits the server has not confirmed), go through here.
-  // liveGen drops answers meant for a page the frame has since left.
-  var liveOn = false, liveGen = 0;
+  // text and the edits the server has not confirmed), go through here.
+  // A frame's lives are the live texts it shows, by flow ('' for a live
+  // document): {f, flow, on: it was answered, joined, key}. An answer goes only
+  // to the one that asked, if the frame still has it. Its flows are those the
+  // page has boxes for: its scripts get no others, whoever is looking.
+  frame.lives = Object.create(null); frame.flows = state.flows;
   var LIVE_OPS = { 'live.join': 1, 'live.push': 1, 'live.cursor': 1, 'live.hash': 1 };
   function liveNow() { return A.kind === 'live' && state.follow && !state.pinned; }
-  function toLive(m) { if (!liveOn) return; m.__vitrine_l = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
-  function liveKey(sess) { return boot.user.id + '|' + A.id + '|' + sess; }
-  function liveSaved() {
+  function mayLive(flow, f) { // a page's flows are live only on the page as it is now
+    return flow ? A.kind === 'html' && state.follow && !state.pinned && f.flows.indexOf(flow) >= 0 : liveNow();
+  }
+  function toLive(l, m) {
+    if (!l.on || l.f.lives[l.flow] !== l) return;
+    m = Object.assign({ __vitrine_l: 1 }, m);
+    if (l.flow) m.flow = l.flow;
+    try { l.f.contentWindow.postMessage(m, '*'); } catch (e) { }
+  }
+  function eachLive(flow, m) { // null: all
+    [frame, next].forEach(function (f) { if (f) Object.values(f.lives).forEach(function (l) { if (flow === null || flow === l.flow) toLive(l, m); }); });
+  }
+  // toPage speaks to the page's boxes as a whole
+  function toPage(m) { m.__vitrine_l = 1; try { frame.contentWindow.postMessage(m, '*'); } catch (e) { } }
+  function liveKey(flow, sess) { return boot.user.id + '|' + A.id + (flow && '/' + flow) + '|' + sess; }
+  function liveSaved(flow) {
     return idb().then(function (db) {
       return new Promise(function (res) {
-        var q = db.transaction('live').objectStore('live').getAll(IDBKeyRange.bound(liveKey(''), liveKey('\uffff')));
+        var q = db.transaction('live').objectStore('live').getAll(IDBKeyRange.bound(liveKey(flow, ''), liveKey(flow, '\uffff')));
         q.onsuccess = function () { res(q.result || []); };
         q.onerror = function () { res([]); };
       });
     }).catch(function () { return []; });
   }
-  function onLive(m) {
+  // liveSave keeps a live text's copy on the device. It may be the last of a page
+  // that is gone (its l isn't the frame's any more), so it is known by the key it got.
+  var liveKeys = new Map();
+  function liveGone(f) { // its last copies come within moments (or, over a slow line, until the page after it is there)
+    var ls = Object.values(f.lives);
+    if (ls.length) setTimeout(function () { ls.forEach(function (l) { liveKeys.delete(l.key); }); }, 60000);
+  }
+  function mayKeep(flow) { return !flow || (LV[state.level] || 0) >= LV.edit; } // (a change of access loads all this again)
+  function liveSave(m) {
+    var l = liveKeys.get(m.key), flow = l && l.flow;
+    if (!l || !m.rec || typeof m.rec.sess !== 'string' || !boot.user) return;
+    if (!mayKeep(flow)) return toLive(l, { t: 'kept', ok: true });
+    // One transaction: if the record can't be written, those it replaces stay.
+    // A replaced record goes only if it is the one adopted (same at): its tab may have saved more since.
+    var rec = Object.assign({}, m.rec, { k: liveKey(flow, m.rec.sess), at: Date.now() });
+    var drop = (Array.isArray(m.drop) ? m.drop : []).filter(function (o) { return o && typeof o.sess === 'string'; });
+    var kept = function (ok) { toLive(l, { t: 'kept', ok: ok }); };
+    idb().then(function (db) {
+      var tx = db.transaction('live', 'readwrite'), st = tx.objectStore('live');
+      tx.oncomplete = function () { kept(true); };
+      tx.onabort = function () { kept(false); };
+      st.put(rec);
+      drop.forEach(function (o) {
+        st.get(liveKey(flow, o.sess)).onsuccess = function (e) { var r = e.target.result; if (r && r.at === o.at) st.delete(liveKey(flow, o.sess)); };
+      });
+    }).catch(function () { kept(false); });
+  }
+  function onLive(m, f) {
+    var flow = typeof m.flow === 'string' ? m.flow : '', l = f.lives[flow];
+    if (!flow && A.kind === 'html') return onPageText(m, f);
     if (m.t === 'init') {
-      if (!liveNow()) return;
-      var gen = ++liveGen;
+      if (!mayLive(flow, f)) return;
+      if (l) liveKeys.delete(l.key); // that page is gone, and its last copy came before this
+      l = f.lives[flow] = { f: f, flow: flow, on: false, joined: false, key: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') };
+      liveKeys.set(l.key, l);
       // another tab with an older vitrine open can hold the database's upgrade back: don't wait for it
-      Promise.race([liveSaved(), new Promise(function (res) { setTimeout(res, 2000, []); })]).then(function (saved) {
-        if (gen !== liveGen || !liveNow()) return;
-        liveOn = true;
-        toLive({ t: 'init', level: state.level, connected: state.connected, saved: saved,
-          user: boot.user ? { id: boot.user.id, name: boot.user.name } : null });
+      // (who only reads a page has none: its scripts could leave edits there, to be sent once this person may edit)
+      Promise.race([mayKeep(flow) ? liveSaved(flow) : [], new Promise(function (res) { setTimeout(res, 2000, []); })]).then(function (saved) {
+        if (!mayLive(flow, f)) return;
+        l.on = true;
+        // who is looking is not for a page's scripts: its texts only need to know whether someone is signed in
+        saved.forEach(function (r) { delete r.k; });
+        toLive(l, { t: 'init', key: l.key, level: state.level, connected: state.connected, saved: saved,
+          user: !boot.user ? null : flow ? {} : { id: boot.user.id, name: boot.user.name } });
       });
       return;
     }
-    if (m.t === 'save' && m.rec && typeof m.rec.sess === 'string' && boot.user) {
-      // even once the frame moved on (liveOn false): these are its last edits.
-      // One transaction: if the record can't be written, those it replaces stay.
-      // A replaced record goes only if it is the one adopted (same at): its tab may have saved more since.
-      var rec = Object.assign({}, m.rec, { k: liveKey(m.rec.sess), at: Date.now() }), g = liveGen;
-      var drop = (Array.isArray(m.drop) ? m.drop : []).filter(function (o) { return o && typeof o.sess === 'string'; });
-      var kept = function (ok) { if (g === liveGen) toLive({ t: 'kept', ok: ok }); };
-      idb().then(function (db) {
-        var tx = db.transaction('live', 'readwrite'), st = tx.objectStore('live');
-        tx.oncomplete = function () { kept(true); };
-        tx.onabort = function () { kept(false); };
-        st.put(rec);
-        drop.forEach(function (o) {
-          st.get(liveKey(o.sess)).onsuccess = function (e) { var r = e.target.result; if (r && r.at === o.at) st.delete(liveKey(o.sess)); };
-        });
-      }).catch(function () { kept(false); });
-      return;
-    }
-    if (!liveOn) return;
+    if (!l || !l.on) return;
     if (m.t === 'send' && m.msg) {
-      var g = liveGen, msg = { op: m.msg.op };
-      if (!LIVE_OPS[msg.op]) return toLive({ t: 're', id: m.id, error: { code: 'invalid_argument', message: 'unknown op' } });
-      if (!state.connected) return toLive({ t: 're', id: m.id, error: { code: 'unavailable', message: 'offline' } });
+      var msg = { op: m.msg.op };
+      if (!LIVE_OPS[msg.op]) return toLive(l, { t: 're', id: m.id, error: { code: 'invalid_argument', message: 'unknown op' } });
+      if (!state.connected) return toLive(l, { t: 're', id: m.id, error: { code: 'unavailable', message: 'offline' } });
+      if (flow) msg.flow = flow;
       ['since', 'sessions', 'ops', 'a', 'h', 'rev', 'hash'].forEach(function (k) { if (m.msg[k] !== undefined) msg[k] = m.msg[k]; });
-      wsSend(msg).then(function (r) { if (g === liveGen) toLive({ t: 're', id: m.id, result: r }); },
-        function (e) { if (g === liveGen) toLive({ t: 're', id: m.id, error: e }); });
+      wsSend(msg).then(function (r) { if (msg.op === 'live.join') l.joined = true; toLive(l, { t: 're', id: m.id, result: r }); },
+        function (e) { if (msg.op === 'live.join' && e && e.code === 'not_found') l.joined = true; toLive(l, { t: 're', id: m.id, error: e }); });
     }
+  }
+  // what a page's boxes say as a whole (web/flow.js). Hints, as from pick.js:
+  // the page's own scripts can post the same.
+  function onPageText(m, f) {
+    if (f !== frame) return;
+    if (m.t === 'parked') {
+      if (!next || !next.asked) { if (m.ok === true) toPage({ t: 'unpark' }); return; } // asked for a version that is out of date meanwhile
+      next.asked = 0; // it answers
+      if (m.ok === true) showNext(typeof m.at === 'string' && typeof m.a === 'string' && typeof m.h === 'string' ? m : {});
+      // someone types on and on, or the page won't have it: say that it is there, to click on
+      else if (!state.pendingHead && Date.now() - next.at > HOLD_MS) { state.pendingHead = next.v; render(); }
+    } else if (m.t === 'note') {
+      // words to comment on: only when someone clicked or pressed a key for it, and never over a comment
+      // or reply being written (its keys count as well, so a page's script could move it elsewhere)
+      if (!pageNotes() || !mayLive(m.at, f) || typeof m.a !== 'string' || typeof m.b !== 'string' || typeof m.quote !== 'string') return;
+      if (navigator.userActivation && !navigator.userActivation.isActive) return;
+      if (PN.picking || PN.on && (PN.edit || (PN.text || '').trim() || PN.active && (PN.replies[PN.active] || '').trim())) {
+        PN.msg = 'Finish what you are writing here first, or cancel it.'; renderNotes();
+        return;
+      }
+      PN.draft = { flow: m.at, a: m.a.slice(0, 40), b: m.b.slice(0, 40), quote: m.quote.slice(0, 20000) }; // (the server takes 10000 characters)
+      PN.msg = '';
+      openNotes(true);
+      var ta = $('notesDraft').querySelector('textarea');
+      if (ta) ta.focus();
+    } else if (m.t === 'open' && PN.on) openThread(m.id);
+  }
+  // sendNotes gives the page's boxes the threads on their words. They always have
+  // them (a paste keeps words with a thread, live_core.js), and show them while the panel is open
+  function sendNotes() {
+    if (A.kind !== 'html') return;
+    var list = PN.list.filter(function (c) { return c.flow && !c.parent && (PN.done || !c.resolved); }).map(function (c) {
+      return { id: c.id, flow: c.flow, a: c.a, b: c.b, done: !!c.resolved, on: c.id === PN.active };
+    });
+    if (PN.draft && PN.draft.flow) list.push({ id: '', flow: PN.draft.flow, a: PN.draft.a, b: PN.draft.b, done: false, on: true });
+    toPage({ t: 'notes', list: list, show: PN.on });
   }
 
   // ---------------- comments (documents) ----------------
@@ -889,13 +1057,13 @@
   // a new page goes into the frame (load): what was picked on the old one is not on it
   function pageLeft() {
     if (PN.picking) { PN.picking = false; PN.wantPick = true; }
-    if (PN.draft) { PN.draft = null; PN.msg = 'The page changed: pick the element again.'; }
+    if (PN.draft && !PN.draft.flow) { PN.draft = null; PN.msg = 'The page changed: pick the element again.'; }
     if (PN.on || PN.list.length) renderNotes();
   }
   // busy: a new version waits while someone picks or writes in the open panel (their element is in the page shown)
   function setBusy(b) {
     docBusy = b;
-    if (!b && state.pendingHead && (auto || phone.matches)) load(state.pendingHead);
+    if (!b && state.pendingHead && (auto || phone.matches)) openHead();
   }
   function notesBusy() { return PN.on && (PN.picking || !!PN.draft || !!(PN.active && (PN.replies[PN.active] || '').trim())); }
   // n: the thread's number, on its card and its mark: in the order threads were
@@ -952,7 +1120,7 @@
     // its own version): its marks, and picking if it was asked for (the old page may have had the message).
     // The page can post this too: it costs no request (load asks for the threads)
     if (m.t === 'ready' && m.v === PN.frameV) {
-      PN.marks = null; PN.moved = {}; sendMarks();
+      PN.marks = null; PN.moved = {}; sendMarks(); sendNotes();
       PN.none = m.n === 0; // too big or too deep: the server gave it no ordinals (htmlanchor.go)
       if (PN.none && (PN.wantPick || PN.picking)) pickMode(false);
       else if ((PN.wantPick || PN.picking) && PN.on && pageNotes()) pickMode(true);
@@ -976,13 +1144,14 @@
       if (ta) ta.focus();
       return;
     }
-    // a badge: they are there only while the panel is open
-    if (m.t === 'open' && PN.on && typeof m.id === 'string' && PN.list.some(function (c) { return c.id === m.id; })) {
-      PN.active = m.id;
-      renderNotes(); setBusy(notesBusy());
-      var card = $('notesList').querySelector('[data-id="' + CSS.escape(m.id) + '"]');
-      if (card) card.scrollIntoView({ block: 'nearest' });
-    }
+    if (m.t === 'open' && PN.on) openThread(m.id); // a badge: they are there only while the panel is open
+  }
+  function openThread(id) {
+    if (typeof id !== 'string' || !PN.list.some(function (c) { return c.id === id; })) return;
+    PN.active = id;
+    renderNotes(); setBusy(notesBusy());
+    var card = $('notesList').querySelector('[data-id="' + CSS.escape(id) + '"]');
+    if (card) card.scrollIntoView({ block: 'nearest' });
   }
   function clipQuote(s) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 300 ? s.slice(0, 300) + '…' : s; }
   // composer: a textarea with Cancel and a button; submit(body) returns a promise
@@ -1017,7 +1186,7 @@
     var ts = threads(), open = ts.filter(function (t) { return !t.root.resolved; }).length, done = ts.length - open;
     $('notesCount').textContent = open ? String(open) : '';
     $('notesBtn').hidden = !pageNotes();
-    sendMarks();
+    sendMarks(); sendNotes();
     if (!PN.on) return;
     $('pickBtn').hidden = !pageNotes() || PN.none;
     $('notesDoneWrap').hidden = !done;
@@ -1034,18 +1203,22 @@
       dr.textContent = '';
       dr.appendChild(el('div', { class: 'note on' }, [el('div', { class: 'quote', text: clipQuote(d.quote) }),
         composer('Add a comment…', 'Comment', PN.text, function (v) { PN.text = v; setBusy(notesBusy()); }, function (body) {
-          return api('POST', '/api/artifacts/' + A.id + '/comments', { body: body, version: d.v, at: d.at, a: d.a, b: d.k, quote: d.quote }).then(function (j) {
+          return api('POST', '/api/artifacts/' + A.id + '/comments', d.flow ? { body: body, flow: d.flow, a: d.a, b: d.b, quote: d.quote }
+            : { body: body, version: d.v, at: d.at, a: d.a, b: d.k, quote: d.quote }).then(function (j) {
             if (PN.draft !== d) return;
-            PN.draft = null; PN.text = ''; PN.active = j.comment.id;
+            PN.draft = null; PN.text = PN.msg = ''; PN.active = j.comment.id;
             // its version, before the socket says so (or if it is down): the list then has it
-            if (!takeAnchor(j.comment.version)) loadNotes();
+            if (d.flow || !takeAnchor(j.comment.version)) loadNotes();
             setBusy(notesBusy()); renderNotes();
           }, function (e) {
-            // the page changed under it: the new one comes, to pick the element again there (the words stay)
-            if (e.status === 409 && PN.draft === d && state.head > state.shown) { PN.wantPick = PN.on; load(state.head); }
+            if (e.data && typeof e.data.quote === 'string') { // on words that are not those shown: these are
+              d.quote = e.data.quote;
+              dr.querySelector('.quote').textContent = clipQuote(d.quote);
+            } // or the page changed under it: the new one comes, to pick the element again there (the words stay)
+            else if (e.status === 409 && PN.draft === d && state.head > state.shown) { PN.wantPick = PN.on; load(state.head); }
             throw e;
           });
-        }, function () { PN.draft = null; PN.text = ''; setBusy(notesBusy()); renderNotes(); })]));
+        }, function () { PN.draft = null; PN.text = PN.msg = ''; setBusy(notesBusy()); renderNotes(); })]));
     }
     var list = $('notesList');
     if (list.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') {
@@ -1057,7 +1230,8 @@
     list.textContent = '';
     var mod = LV[state.level] >= LV.edit, me = boot.user ? boot.user.id : '';
     var shown = shownThreads();
-    if (!shown.length && !PN.draft) list.appendChild(el('p', { class: 'muted small notes-hint', text: 'No comments yet. Pick an element of the page to comment on it.' }));
+    if (!shown.length && !PN.draft) list.appendChild(el('p', { class: 'muted small notes-hint', text: 'No comments yet. Pick an element of the page to comment on it.' +
+      (Object.keys(frame.lives).length ? ' For the words of a text people can edit: select them, then Comment.' : '') }));
     shown.forEach(function (t) {
       var r = t.root, on = r.id === PN.active;
       var card = el('div', { class: 'note' + (on ? ' on' : '') + (r.resolved ? ' done' : ''), 'data-id': r.id, tabindex: '0', role: 'button', 'aria-expanded': String(on) });
@@ -1066,12 +1240,14 @@
       });
       card.addEventListener('click', function () {
         PN.active = on ? '' : r.id;
-        if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
+        if (!on && r.flow) toPage({ t: 'reveal', id: r.id });
+        else if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
         renderNotes(); setBusy(notesBusy());
       });
       card.appendChild(el('div', { class: 'head' }, [el('span', { class: 'pin', text: String(t.n), title: 'Its number on the page' }), el('div', { class: 'quote', text: clipQuote(r.quote) })]));
       if (r.resolved) card.appendChild(el('div', { class: 'warn', text: 'Resolved' }));
-      if (r.gone) card.appendChild(el('div', { class: 'warn', text: 'The element it was on is no longer in the page.' }));
+      if (r.gone) card.appendChild(el('div', { class: 'warn', text: r.flow ? 'The words it was on are gone.' : 'The element it was on is no longer in the page.' }));
+      else if (r.changed) card.appendChild(el('div', { class: 'warn', text: 'The words changed since.' }));
       else if (PN.moved[r.id]) card.appendChild(el('div', { class: 'warn', text: 'It may have moved: the page draws something else where it was, so it is shown on the element around it.' }));
       [r].concat(t.replies).forEach(function (c) {
         var acts = el('span', { class: 'acts' });

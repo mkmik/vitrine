@@ -79,6 +79,12 @@ func (d *DB) forUpdate() string {
 	return ""
 }
 
+// querier reads the store: the DB, or a transaction on it.
+type querier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 type Tx struct {
 	*sql.Tx
 	d *DB
@@ -317,6 +323,17 @@ CREATE TABLE access_requests (
   created_at BIGINT NOT NULL,
   PRIMARY KEY (artifact_id, user_id)
 );
+`,
+	// 10: live texts in html pages (flows.go)
+	`
+CREATE TABLE flows (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  flow TEXT COLLATE "C" NOT NULL,
+  version INTEGER NOT NULL, -- of the page: this is the text from it on
+  data BYTEA NOT NULL,
+  PRIMARY KEY (artifact_id, flow, version)
+);
+ALTER TABLE comments ADD COLUMN flow TEXT COLLATE "C" NOT NULL DEFAULT '';
 `,
 }
 

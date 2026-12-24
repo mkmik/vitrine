@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"strings"
 )
@@ -13,8 +14,14 @@ func guideShort(cfg *Config) string {
 - Iterate with edit (exact find-and-replace) or rewrite, passing base_version = the head you last saw. Open views reload by themselves.
 - Optional runtime, same API as Claude artifacts: const db = await claude.use("db") (also "room", "sample", "user"); each resolves null when unavailable, so render without it first. Declare what you use with create's capabilities or declare.
 - data-vitrine-comment="…" on an element holds people's comment threads (read lists them under comments): keep it on its element when you change or move it.
+- Text people should edit in the page goes in <live-text flow="name"></live-text>, its words passed as create's flows (guide topic flows), not in the HTML.
 - When a script draws items people may comment on, set data-vitrine-key on each item's pieces, from its data (e.g. its name), and keep the keys when you redraw.`
 }
+
+//go:embed guide_flows.md
+var guideFlows string
+
+var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db", "room", "sample", "user", "patterns"}
 
 func guideText(topic string, cfg *Config) string {
 	sections := map[string]string{
@@ -27,13 +34,14 @@ func guideText(topic string, cfg *Config) string {
 		"patterns": guidePatterns,
 		"markdown": guideMarkdown,
 		"live":     guideLive,
+		"flows":    guideFlows,
 	}
 	if topic == "" {
 		topic = "overview"
 	}
 	if topic == "all" {
 		var b strings.Builder
-		for _, k := range []string{"overview", "markdown", "live", "page", "db", "room", "sample", "user", "patterns"} {
+		for _, k := range guideTopics {
 			b.WriteString(sections[k])
 			b.WriteString("\n\n")
 		}
@@ -42,20 +50,20 @@ func guideText(topic string, cfg *Config) string {
 	if t, ok := sections[topic]; ok {
 		return t
 	}
-	return "unknown topic; use overview, markdown, live, page, db, room, sample, user, patterns or all"
+	return "unknown topic; use " + strings.Join(guideTopics, ", ") + " or all"
 }
 
 const guideOverview = `# vitrine artifacts — overview
 
 An artifact has a stable id and link (https://<host>/a/<id>), a linear version history, and one of three kinds, fixed at creation:
 - live: a live document, the default for writing people read (explainers, design docs, specs, PRDs, plans, reports, notes). People edit it together in the browser and comment on its words; agents change it with update, not edit. Interactive parts go in it as embeds: an ` + "```embed" + ` code block is HTML that runs as a widget where the text needs it. Prefer it to an html page whenever words carry the content: its text and comments stay put across edits. See topic live.
-- html: ONE self-contained HTML page, when the whole thing is an app, tool, game, dashboard or slide deck, or uses the runtime (db, room, sample, user). See topic page.
+- html: ONE self-contained HTML page, when the whole thing is an app, tool, game, dashboard or slide deck, or uses the runtime (db, room, sample, user). See topic page. When the layout matters and people should edit the words (a magazine page, a poster, slides, a page with a text beside its chart), put <live-text> boxes in it: text people edit together and comment on, that runs from box to box, in any layout you make. See topic flows.
 - markdown: hosts markdown written elsewhere as it is (a README, an exported report), rendered by vitrine's viewer, with no editing in the browser and no embeds. See topic markdown.
 
 Tools:
-- create(title, html | markdown, live?, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
-- read(id or url, version?) -> kind, current content (HTML or markdown text) + head version. Always read before editing an artifact you did not just write.
-- update(id, ops) -> changes a live document while people type (topic live).
+- create(title, html | markdown, live?, flows?, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
+- read(id or url, version?, flow?) -> kind, current content (HTML or markdown text) + head version. Always read before editing an artifact you did not just write.
+- update(id, ops, flow?) -> changes a live document, or a live text of a page (flow), while people type (topics live, flows).
 - edit(id, base_version, edits[{old_text,new_text}]) -> each old_text must match exactly once; all-or-nothing. Not for live documents.
 - rewrite(id, base_version, html | markdown) -> whole new content, same kind as before. For a live document base_version is the rev of your read.
 - upload(kind, title?, description?, capabilities? | id, base_version, title?, description?) -> a curl command that sends a file on disk as a new artifact, or as the new content of one. Use it instead of create or rewrite when the content is already a file, or is large, and you have a shell. The command works once, within 10 minutes.
@@ -84,6 +92,7 @@ const guidePage = `# Page rules
   Fluid layout (flex/grid, max-width, %%, min()); no fixed widths over 320px; images and svg max-width:100%%; wide tables, code and charts in a box with overflow-x:auto, never a page that scrolls sideways.
   Tap targets at least 44px; nothing only on hover (use click, show the control); inputs at font-size 16px or more (smaller makes iOS zoom in); full-height layouts use 100dvh, not 100vh.
 - Readable in light and dark (prefers-color-scheme).
+- Text for people to edit in the page: <live-text flow="name"></live-text>, topic flows. Don't build an editor of your own on db.
 - A new version reloads the iframe: state that must survive lives in db, not in JS variables.`
 
 const guideDB = `# db — shared document store (declare {"db":{}}, usually with {"user":{}})

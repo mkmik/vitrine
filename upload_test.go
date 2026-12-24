@@ -98,7 +98,7 @@ func TestUpload(t *testing.T) {
 		bob, err := st.upsertUser("dev|bob", "bob@example.com", "Bob")
 		must(t, err)
 		pb, _ := principal(bob)
-		for _, args := range []map[string]any{{}, {"kind": "pdf"}, {"kind": "html"}, {"id": id}} {
+		for _, args := range []map[string]any{{}, {"kind": "pdf"}, {"kind": "html"}, {"id": id}, {"id": id, "base_version": 1, "flow": "story"}, {"kind": "html", "title": "t", "flows": map[string]any{"story": "x"}}} {
 			if out, _, isErr := call(t, s, p, "upload", args); !isErr || out["error"] != "invalid_argument" {
 				t.Fatalf("%v: %v", args, out)
 			}

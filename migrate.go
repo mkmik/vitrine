@@ -8,7 +8,7 @@ import (
 )
 
 // copyTables are copied in this order; the search index is rebuilt instead.
-var copyTables = []string{"users", "sessions", "tokens", "oauth_clients", "oauth_codes", "login_states", "artifacts", "versions", "grants", "docs", "thumbs", "folders", "folder_items", "stars", "comments", "deltas", "live_ops", "live_snaps", "access_requests"}
+var copyTables = []string{"users", "sessions", "tokens", "oauth_clients", "oauth_codes", "login_states", "artifacts", "versions", "grants", "docs", "thumbs", "folders", "folder_items", "stars", "comments", "deltas", "flows", "live_ops", "live_snaps", "access_requests"}
 
 // cmdMigrateStore copies a whole store between backends, either way:
 //
@@ -76,7 +76,9 @@ func migrateStore(src, dst *Store) (map[string]int, error) {
 				return nil, fmt.Errorf("%s: %w", t, err)
 			}
 			for i, v := range vals {
-				if b, ok := v.([]byte); ok && cols[i] != "html" && cols[i] != "data" { // SQLite may hand text back as bytes
+				if b, ok := v.([]byte); ok && b == nil {
+					vals[i] = []byte{} // SQLite hands empty bytes back as none
+				} else if ok && cols[i] != "html" && cols[i] != "data" { // and may hand text back as bytes
 					vals[i] = string(b)
 				} else if s, ok := v.(string); ok {
 					vals[i] = noNUL(s)
@@ -113,7 +115,11 @@ func migrateStore(src, dst *Store) (map[string]int, error) {
 		if err != nil && err != sql.ErrNoRows {
 			return nil, fmt.Errorf("artifact %s: %w", a.ID, err)
 		}
-		if err := dst.indexFTS(tx, a, html); err != nil {
+		body, err := searchText(tx, a, html) // the flows are copied by now
+		if err != nil {
+			return nil, fmt.Errorf("artifact %s: %w", a.ID, err)
+		}
+		if err := dst.indexFTS(tx, a, body); err != nil {
 			return nil, fmt.Errorf("index %s: %w", a.ID, err)
 		}
 	}

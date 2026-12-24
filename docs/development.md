@@ -13,6 +13,7 @@
 | `doctext.go` | a document page's text as the page reads it, and the markdown each character came from |
 | `hub.go` | WebSocket hub: head changes, db snapshots, rooms/presence |
 | `live.go` | live documents on the server: the copy everyone edits, rev order, storage, WebSocket messages, cursors, checkpoints; see `docs/live.md` |
+| `flows.go` | live texts inside html pages (`<live-text>`): which a page has, their words in each version, restoring; see `docs/flows.md` |
 | `live_model.go` | a live document's items and operations (mirrored by `web/live_model.js`) |
 | `live_md.go` | live documents to markdown and back |
 | `live_ops.go` | an agent's `update` steps as operations |
@@ -26,12 +27,14 @@
 | `auth.go` | pluggable browser sign-in: exedev, oidc, proxy (headers or signed JWT), dev; trusted proxies and client addresses |
 | `requests.go` | access requests: the private page a signed-in visitor without access sees, and the owner's inbox (`web/static/requests.js`) |
 | `views.go` | shell page, sandboxed frame/raw content with CSP, UI API |
-| `guide.go` | the `guide` tool's docs for agents |
+| `guide.go`, `guide_flows.md` | the `guide` tool's docs for agents |
 | `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
 | `web/runtime.js` | injected into every artifact: `window.claude.use()` talking to the shell over postMessage |
 | `web/pick.js` | injected into every page's frame: picking an element to comment on, and marking those with threads |
 | `web/static/shell.js` | viewer chrome, live reload, history, share, and the bridge to the WebSocket |
-| `web/live.js`, `web/live.css` | the live document editor (ProseMirror) and its sync with the server, through the shell |
+| `web/live_core.js` | one live text in the browser: its two copies, sync with the server (through the shell), schema and editing. Live documents and the live texts of pages use it |
+| `web/live.js`, `web/live.css` | the live document editor (ProseMirror): toolbar, embeds, cursors, comments |
+| `web/flow.js` | written into pages with `<live-text>`: the boxes, the text that runs through them, and its caret, selection and comments; see `docs/flows.md` |
 | `web/live_model.js` | `live_model.go` in JavaScript; `testdata/live_model_check.js` checks they agree |
 | `web/pm.js` | ProseMirror, bundled: `tools/pmbundle/build.sh` rebuilds it from pinned versions |
 
@@ -43,6 +46,7 @@
   `/c/embed` the frame a live document's embed runs in (see `docs/live.md`),
   `/a/<id>/thumb` uploaded thumbnail image
 - `/?folder=<id>` one of the viewer's folders; `/api/folders` lists, creates, renames, deletes them, `/api/artifacts/<id>/folder` files an artifact
+- `/a/<id>/source` the stored text (`?flow=<name>`: the words of that live text of a page, as markdown; `?download=1` as a file)
 - `/api/artifacts/<id>/comments` lists a document's comments (`?v=<n>`: placed in version n), adds one; `/comments/<cid>` resolves or reopens a thread, or changes a comment's words (POST), or deletes one
 - `/api/artifacts/<id>/access-request` asks the owner for access; `/api/access-requests` lists the asks for the caller's artifacts, `/api/artifacts/<id>/access-requests/<uid>` allows (`level`) or denies (`none`) one
 - `/api/v1/upload` takes the file of an `upload` tool call, with the one-time token from that call
