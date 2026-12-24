@@ -8,6 +8,7 @@
    and the server, for two people at once. Ana's screen (flow a) and Ben's
    (flow b) are in one document, with boxes of their own, and are one text."""
 import os, pathlib, random, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright
 WEB = pathlib.Path(__file__).parent.parent / "web"
 fails = 0
@@ -37,6 +38,11 @@ function shown(f){return f.boxes.map(function(b){return f.state.doc.textBetween(
 function drawn(f){return f.boxes.map(function(b){var o='',t=document.createTreeWalker(b.host,NodeFilter.SHOW_TEXT),n,r=document.createRange();while((n=t.nextNode())){if(n.parentElement.closest('.lt-off,.lt-hide,.lm,.rcaret'))continue;r.selectNodeContents(n);if(r.getClientRects().length)o+=n.data}return o})}
 // makes Ana's first box about h high, and so that it ends inside a paragraph, whatever font the machine has
 function cut(h){for(var b=A.boxes[0];b.el.style.height=h+'px',A.layout(0),!A.state.doc.resolve(b.to).depth&&h<600;)h+=12}
+// waits ms, and then until the text is still and both copies have what the server has: a busy machine needs longer than any fixed time
+async function still(ms){await new Promise(function(r){setTimeout(r,ms)});
+  for(var n=0,was,now,end=performance.now()+8000;n<4&&performance.now()<end;was=now){await new Promise(function(r){requestAnimationFrame(function(){setTimeout(r)})});
+    now=[A,B].map(function(f){var s=f.state.selection;return [f.stats.layouts,f.state.doc.content.size,s.anchor,s.head,f.sync.rev===srv.rev&&!f.sync.pending.length]}).join();
+    n=now===was&&!/false/.test(now)?n+1:0}}
 // which boxes show a thread
 function boxesOf(f,n){var w=f.where(n);return f.boxes.map(function(b,i){return w.from<b.to&&w.to>b.from?i:-1}).filter(function(i){return i>=0})}
 </script></body></html>"""
@@ -124,6 +130,7 @@ def run(p, name, part):
     tab.route("**/*", serve)
     tab.goto("http://flows.test/"); pg = tab.frames[1]
     pg.wait_for_function("window.__flows && __flows.b && A === __flows.a && A.editable() && B.editable()")
+    pg.wait_for_timeout = lambda ms: pg.evaluate("ms => still(ms)", ms)
     k, m, T = tab.keyboard, tab.mouse, lambda m: name + ": " + m
     inv = lambda m: (lambda r: check(not r, T(m), r[:3]))(pg.evaluate(INV))
     conv = lambda m: (pg.wait_for_timeout(250), check(pg.evaluate(CONV), T(m)))
@@ -141,7 +148,7 @@ def run(p, name, part):
 def keys(v):
     pg, k, m, T, inv, conv, put, car, size, text, brk, name = (v[x] for x in "pg k m T inv conv put car size text brk name".split())
     # the page's own break rules
-    r = pg.evaluate("""async () => { const wait = () => new Promise(r => setTimeout(r, 120)), st = document.createElement('style'), out = []; document.head.append(st);
+    r = pg.evaluate("""async () => { const wait = () => still(60), st = document.createElement('style'), out = []; document.head.append(st);
       const starts = () => A.boxes.map(b => { const $p = A.state.doc.resolve(b.from), n = $p.depth ? null : $p.nodeAfter; return b.from >= b.to ? '' : n ? n.type.name : 'in ' + $p.parent.type.name; });
       st.textContent = '#A h2 { break-before: page }'; A.layout(0); await wait(); out.push(starts(), !shown(A).some(t => t.slice(1).includes('A second part')) && A.over > 40);
       st.textContent = '#A #b1 { height: auto !important } #A h1 { break-after: page }'; A.layout(0); await wait(); out.push(shown(A)[0], A.boxes[0].el.offsetHeight < 140, A.boxes[1].from < A.boxes[1].to);
@@ -172,8 +179,8 @@ def keys(v):
     check(abs(c["anchor"] - d[0] - 40) <= 1 and abs(c["head"] - d[1] - 60) <= 1, T("dragging selects across boxes"), [c, d])
     n = size(); k.type("Gone. "); pg.wait_for_timeout(80)
     check(size() < n - 300 and "Gone. " in text(), T("typing replaces what is selected in all of them"), [n, size()]); inv("after replacing across boxes"); conv("agree after that")
-    k.press("ControlOrMeta+z"); k.press("ControlOrMeta+z"); pg.wait_for_timeout(100)
-    if size() != n: k.press("ControlOrMeta+z"); pg.wait_for_timeout(60)
+    for _ in range(9): # (typed slowly, it is more than one step)
+        if size() != n: k.press("ControlOrMeta+z"); pg.wait_for_timeout(30)
     check(size() == n, T("undo brings it back"), [n, size()]); inv("after undo"); conv("agree after undo")
     # shift+arrows over the edge keep where the selection began
     e = brk(); put("A", e - 6)
@@ -187,7 +194,10 @@ def keys(v):
     check(at[1] == 1, T("a caret shows once on the other page"), at)
     # an agent writes in the middle while Ben types at the end of his first box
     pg.evaluate("() => { const t = B.sync.toks.filter(t => t.k === 'c' && t.pos < 200).pop(); srv.agent(t.id, 'and an agent writes these words in the middle of it, one after the other, while'.match(/\\S+\\s*/g)); }")
-    e = brk(0, "B"); put("B", e - 1); k.type("Ben types here meanwhile. ", delay=25); pg.wait_for_timeout(700)
+    e = brk(0, "B"); put("B", e - 1); k.type("Ben types here meanwhile. ", delay=25)
+    try: pg.wait_for_function("A.state.doc.textContent.includes('one after the other, while')", timeout=20000)
+    except Exception: pass
+    pg.wait_for_timeout(100)
     check("Ben types here meanwhile." in text() and "one after the other, while" in text(), T("an agent and a person write at once")); inv("after both"); conv("agree after both")
     # a thread stays on its words, in whichever box shows them; on the other page too
     pg.evaluate("() => { const p = A.boxes[1].from; A.select(p - 12, p + 12); window.n = A.pick(); n.id = 1; }")
@@ -195,7 +205,7 @@ def keys(v):
     put("A", 3); k.type("Many more words come before it now, so it moves along. " * 3); pg.wait_for_timeout(300)
     w = pg.evaluate("[boxesOf(A, n), A.where(n).text === n.quote, B.where(n).text === n.quote]"); check(w[0] in ([1], [2]) and w[1] and w[2], T("it moves along with its words"), w); inv("after that"); conv("agree")
     # a box the page hides while it is empty comes back when there is text for it; overset asks the page for room
-    r = pg.evaluate("""async () => { const wait = () => new Promise(r => setTimeout(r, 120)), st = document.createElement('style'), b = A.boxes.map(x => x.el), h = b[0].style.height;
+    r = pg.evaluate("""async () => { const wait = () => still(60), st = document.createElement('style'), b = A.boxes.map(x => x.el), h = b[0].style.height;
       st.textContent = '#A live-text[empty]{display:none}'; document.head.append(st); const seen = [];
       b[0].style.height = 'auto'; await wait(); seen.push(b.map(x => x.getClientRects().length > 0));
       b[0].style.height = h; await wait(); seen.push(b.map(x => x.getClientRects().length > 0)); st.remove();
@@ -204,14 +214,14 @@ def keys(v):
       seen.push(document.querySelectorAll('.more').length > 1, A.over); b[2].style.height = box3; document.getElementById('A').removeEventListener('overset', more); document.querySelectorAll('.more').forEach(x => x.remove()); await wait(); return seen }""")
     check(r[0] == [True, False, False] and all(r[1][:2]) and r[2:] == [True, 0], T("hidden empty boxes come back; a listener makes room for overset text"), r); inv("after boxes came and went")
     # the page hides or removes every box while someone is at text that fits nowhere (a slide that turned): no box to open, and all is well when they come back
-    r = pg.evaluate("""async () => { const wait = () => new Promise(r => setTimeout(r, 120)), bs = A.boxes.map(b => b.el), box = bs[0].parentElement, h = bs[2].style.height, bad = [], was = A.over; const err = e => bad.push(String(e.message)); addEventListener('error', err); addEventListener('unhandledrejection', e => bad.push(String(e.reason)));
+    r = pg.evaluate("""async () => { const wait = () => still(60), bs = A.boxes.map(b => b.el), box = bs[0].parentElement, h = bs[2].style.height, bad = [], was = A.over; const err = e => bad.push(String(e.message)); addEventListener('error', err); addEventListener('unhandledrejection', e => bad.push(String(e.reason)));
       bs[2].style.height = '60px'; A.layout(0); A.select(A.end + 3, A.end + 3, true); const open = !!A.opened;
       box.style.display = 'none'; A.layout(0); await wait(); A.select(A.end + 3, A.end + 3, true); await wait(); box.style.display = ''; await wait();
       A.select(A.end + 3, A.end + 3, true); bs.forEach(b => b.remove()); await wait(); A.layout(0); A.peek(); bs.forEach(b => box.append(b)); bs[2].style.height = h; await wait(); A.select(5, 5, true); await wait(); removeEventListener('error', err); return [open, bad, A.boxes.length, A.over - was]; }""")
     check(r == [True, [], 3, 0], T("no box is drawn while someone is at left-over text"), r); inv("after that")
     # columns in a box without a height, or not full, end at one height
-    r = pg.evaluate("""async () => { const b = A.boxes[2], st = document.createElement('style'); st.textContent = '#A #b3 { height: auto; column-count: 2; column-gap: 12px }'; document.head.append(st); A.layout(0); await new Promise(r => setTimeout(r, 120));
-      const x = [A.over, b.el.offsetHeight], R = b.el.getBoundingClientRect(), c = b.view.coordsAtPos(b.to - 1, -1); x.push(c.left > R.left + R.width / 2); st.remove(); A.layout(0); await new Promise(r => setTimeout(r, 60)); x.push(b.el.hasAttribute('loose')); return x; }""")
+    r = pg.evaluate("""async () => { const b = A.boxes[2], st = document.createElement('style'); st.textContent = '#A #b3 { height: auto; column-count: 2; column-gap: 12px }'; document.head.append(st); A.layout(0); await still(120);
+      const x = [A.over, b.el.offsetHeight], R = b.el.getBoundingClientRect(), c = b.view.coordsAtPos(b.to - 1, -1); x.push(c.left > R.left + R.width / 2); st.remove(); A.layout(0); await still(60); x.push(b.el.hasAttribute('loose')); return x; }""")
     check(r[0] == 0 and r[2] and not r[3], T("columns of a box that grows are of one height"), r); inv("after that")
     # typing on where the last box is full: it opens, so the words can be seen, and closes when the caret leaves
     pg.evaluate("A.boxes[2].el.style.height = '60px'"); pg.wait_for_timeout(80); h = pg.evaluate("A.boxes[2].el.offsetHeight"); e = brk(2); put("A", e); k.type("Typed where nothing fits. ", delay=5); pg.wait_for_timeout(60)
@@ -262,7 +272,7 @@ def odd(v):
     pg.evaluate("document.getElementById('A').prepend(document.getElementById('b3'))"); pg.wait_for_timeout(120); check(pg.evaluate("document.querySelectorAll('#A .over').length") == (1 if pg.evaluate("A.over > 0") else 0), T("one announcement after a box moved")); inv("after the move")
     n = pg.evaluate("() => { const el = document.getElementById('b2'); for (let i = 0; i < 5; i++) { el.setAttribute('order', i % 2); } el.removeAttribute('order'); let n = 0; const s = A.select; A.select = function () { n++; return s.apply(this, arguments); }; el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); delete A.select; return n; }"); check(n == 1, T("a click beside the text is heard once, however often the box moved"), n)
     # a listener whose boxes have no room must not hang the page
-    n = pg.evaluate("""async () => { let n = 0; const R = document.getElementById('A'); A.boxes.forEach(b => b.el.style.height = '40px'); const add = e => { if (e.detail.words) { n++; const x = document.createElement('live-text'); x.setAttribute('flow', 'a'); x.style.cssText = 'width:0;height:0;border:0;padding:0'; x.className = 'nil'; R.append(x); } }; R.addEventListener('overset', add); A.layout(0); await new Promise(r => setTimeout(r, 400)); R.removeEventListener('overset', add); document.querySelectorAll('.nil').forEach(x => x.remove()); return n; }"""); check(1 < n < 60, T("a listener whose boxes have no room is asked again, but not for ever"), n)
+    n = pg.evaluate("""async () => { let n = 0; const R = document.getElementById('A'); A.boxes.forEach(b => b.el.style.height = '40px'); const add = e => { if (e.detail.words) { n++; const x = document.createElement('live-text'); x.setAttribute('flow', 'a'); x.style.cssText = 'width:0;height:0;border:0;padding:0'; x.className = 'nil'; R.append(x); } }; R.addEventListener('overset', add); A.layout(0); await still(400); R.removeEventListener('overset', add); document.querySelectorAll('.nil').forEach(x => x.remove()); return n; }"""); check(1 < n < 60, T("a listener whose boxes have no room is asked again, but not for ever"), n)
     # scripts without spaces, and from right to left
     pg.evaluate("""() => { const zh = '文字在一個盒子裡開始，在下一個盒子裡繼續。每個螢幕自己決定在哪裡換行'.repeat(12); const he = 'טקסט אחד בכמה תיבות עובר מתיבה לתיבה '.repeat(30); window.set = t => { A.dispatch(A.state.tr.replaceWith(0, A.state.doc.content.size, A.core.schema.nodes.paragraph.create(null, A.core.schema.text(t)))); }; A.boxes.forEach((b, i) => b.el.style.height = ['200px', '200px', '500px'][i]); window.zh = zh; window.he = he; set(zh); }"""); pg.wait_for_timeout(150)
     r = pg.evaluate("() => { const b = A.boxes[1], R = b.el.getBoundingClientRect(), c = b.view.coordsAtPos(b.to, -1); return [R.bottom - c.bottom, c.bottom - c.top]; }"); check(r[0] < r[1] * 2.2, T("Chinese fills the box to its last line"), r); inv("Chinese")
@@ -355,12 +365,12 @@ def edges(v):
     q = pg.evaluate("() => { const b = A.boxes.findIndex((b, i) => i && b.to > b.from), f = A.boxes[b].from, t = A.state.doc.textBetween(f, f + 60); return [f + 1, f + t.indexOf(' ')]; }"); put("A", *q); k.press("Backspace"); pg.wait_for_timeout(80); inv("a shorter word after boxes not drawn")
     pg.evaluate("document.querySelectorAll('.hid').forEach(x => x.remove())")
     # every box gone for a moment, as another person types; a paragraph of very many words
-    r = pg.evaluate("""async () => { const wait = () => new Promise(r => setTimeout(r, 150)), els = A.boxes.map(b => [b.el, b.el.parentNode]); els.forEach(([e]) => e.remove()); await wait();
+    r = pg.evaluate("""async () => { const wait = () => still(60), els = A.boxes.map(b => [b.el, b.el.parentNode]); els.forEach(([e]) => e.remove()); await wait();
       const t = B.state.tr.insertText('Later ', 1); B.dispatch(t); await wait(); const none = A.state.doc.textContent.startsWith('Later '); els.forEach(([e, p]) => p.append(e)); await wait(); return [none, A.boxes.length, A.boxes[0].to > 100]; }"""); check(r == [True, 3, True], T("words that come while the page has no boxes"), r); inv("with them back")
     r = pg.evaluate("() => { const b = A.boxes[0], S = A.core.schema, d = S.nodes.doc.create(null, [S.nodes.paragraph.create(null, S.text('word '.repeat(160000)))]), t = b.to; b.to = d.content.size; try { b.decos(d); return 'fine'; } catch (e) { return String(e); } finally { b.to = t; } }"); check(r == "fine", T("a paragraph of very many words"), r)
     # a script writes the boxes anew: they are in the page's order (Safari tells of the new ones first), and there is one text in each
     look = """([s, n]) => (async () => { const c = document.getElementById('A'), bad = []; const t = c.cloneNode(true); t.querySelectorAll('.lt, .over').forEach(x => x.remove()); const clean = t.innerHTML;
-      for (let i = 0; i < n; i++) { if (s) c.innerHTML += s; else c.innerHTML = clean; await new Promise(r => setTimeout(r, 40));
+      for (let i = 0; i < n; i++) { if (s) c.innerHTML += s; else c.innerHTML = clean; await still(40);
         const els = [...c.querySelectorAll('live-text')], o = A.boxes.map(b => els.indexOf(b.el)).join(), lt = els.map(e => e.querySelectorAll('.lt').length).join(), at = c.querySelectorAll('.over').length + '/' + c.querySelectorAll('[overset]').length + '/' + c.querySelectorAll('[open]').length;
         if (o !== '0,1,2' || lt !== '1,1,1' || !(A.boxes[0].to > 100) || at !== (A.over ? '1/1/' : '0/0/') + (A.opened ? 1 : 0)) bad.push([i, o, lt, at, A.boxes[0].to]); }
       return bad; })()"""
@@ -402,11 +412,12 @@ def rand(v):
 if len(sys.argv) > 1:
     with sync_playwright() as p:
         for part in sys.argv[2:] or ["keys", "odd", "breaks", "edges", "random"]: run(p, sys.argv[1], part)
-else: # each browser, and each part, in a process of its own
-    ps = [subprocess.Popen([sys.executable, __file__, b, part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-          for b in ("chromium", "firefox", "webkit") for part in ("keys", "odd", "breaks", "edges", "random")]
-    for x in ps:
-        o = x.communicate()[0]
+else: # each browser, and each part, in a process of its own, as many at once as there are processors
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        xs = pool.map(lambda j: subprocess.run([sys.executable, __file__, *j], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True),
+                      [(b, part) for b in ("chromium", "firefox", "webkit") for part in ("keys", "odd", "breaks", "edges", "random")])
+    for x in xs:
+        o = x.stdout
         print("\n".join(l for l in o.splitlines() if not l.startswith("FAILS:")))
         fails += o.count("\nFAIL ") + o.startswith("FAIL ") + (x.returncode != 0 and "FAIL" not in o)
 print("FAILS:", fails)
