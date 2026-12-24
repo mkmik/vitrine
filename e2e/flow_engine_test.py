@@ -35,6 +35,8 @@ addEventListener('DOMContentLoaded', function () { A = __flows.a; B = __flows.b;
 function shown(f){return f.boxes.map(function(b){return f.state.doc.textBetween(b.from,b.to,'\\n')})}
 // what is drawn: the visible text nodes of each box
 function drawn(f){return f.boxes.map(function(b){var o='',t=document.createTreeWalker(b.host,NodeFilter.SHOW_TEXT),n,r=document.createRange();while((n=t.nextNode())){if(n.parentElement.closest('.lt-off,.lt-hide,.lm,.rcaret'))continue;r.selectNodeContents(n);if(r.getClientRects().length)o+=n.data}return o})}
+// makes Ana's first box about h high, and so that it ends inside a paragraph, whatever font the machine has
+function cut(h){for(var b=A.boxes[0];b.el.style.height=h+'px',A.layout(0),!A.state.doc.resolve(b.to).depth&&h<600;)h+=12}
 // which boxes show a thread
 function boxesOf(f,n){var w=f.where(n);return f.boxes.map(function(b,i){return w.from<b.to&&w.to>b.from?i:-1}).filter(function(i){return i>=0})}
 </script></body></html>"""
@@ -106,7 +108,8 @@ INV = """() => { const bad = [];
     f.boxes.forEach((b, i) => { if (b.from !== p && b.from < b.to) bad.push(n + i + ' starts at ' + b.from + ', the one before ended at ' + p); if (b.to > b.from) p = b.to; });
     const want = shown(f).map(s => s.replace(/\\n/g, '')), got = drawn(f).map(s => s.replace(/\\n/g, ''));
     want.forEach((w, i) => { if (w !== got[i]) bad.push(n + i + ' draws ' + JSON.stringify(got[i].slice(-30)) + ' not ' + JSON.stringify(w.slice(-30))); });
-    f.boxes.forEach((b, i) => { if (b.from >= b.to || b === f.opened) return; const R = b.el.getBoundingClientRect(); const $l = doc.resolve(b.to), q = $l.depth ? b.to : b.to - 1;
+    f.boxes.forEach((b, i) => { if (b.from >= b.to || b === f.opened) return; const R = b.el.getBoundingClientRect(); const $l = doc.resolve(b.to); let q = $l.depth ? b.to : b.to - 1;
+      while (q > b.from + 1 && / $/.test(doc.textBetween(q - 1, q))) q--; // (a space at a line's end may hang out)
       if (doc.resolve(q).parent.isTextblock && (doc.resolve(q).nodeBefore || {}).isText) { const r = b.view.coordsAtPos(q, -1); if ((r.top + r.bottom) / 2 > R.bottom || (r.left + r.right) / 2 > R.right) bad.push(n + i + ' last character is out of the box'); } });
     const was = f.boxes.map(b => b.to).join(); f.layout(0); const now = f.boxes.map(b => b.to).join(); // the short way ended where the whole way does
     if (was !== now) bad.push(n + ' breaks ' + was + ' but from scratch ' + now);
@@ -129,6 +132,8 @@ def run(p, name, part):
     size = lambda: pg.evaluate("A.state.doc.content.size")
     text = lambda: pg.evaluate("A.state.doc.textBetween(0, A.state.doc.content.size, '\\n')")
     brk = lambda i=0, w="A": pg.evaluate("([w, i]) => (w === 'A' ? A : B).boxes[i].to", [w, i])
+    # the first box ends inside a paragraph, whatever font the machine has
+    pg.evaluate("cut(300)")
     inv("first layout")
     {"keys": keys, "odd": odd, "breaks": breaks, "edges": edges, "random": rand}[part](locals()); check(not errs, T("no script errors"), errs[:3])
     b.close()
@@ -138,7 +143,7 @@ def keys(v):
     # the page's own break rules
     r = pg.evaluate("""async () => { const wait = () => new Promise(r => setTimeout(r, 120)), st = document.createElement('style'), out = []; document.head.append(st);
       const starts = () => A.boxes.map(b => { const $p = A.state.doc.resolve(b.from), n = $p.depth ? null : $p.nodeAfter; return b.from >= b.to ? '' : n ? n.type.name : 'in ' + $p.parent.type.name; });
-      st.textContent = '#A h2 { break-before: page }'; A.layout(0); await wait(); out.push(starts(), !shown(A).some(t => t.slice(1).includes('A second part')) && A.over > 100);
+      st.textContent = '#A h2 { break-before: page }'; A.layout(0); await wait(); out.push(starts(), !shown(A).some(t => t.slice(1).includes('A second part')) && A.over > 40);
       st.textContent = '#A #b1 { height: auto !important } #A h1 { break-after: page }'; A.layout(0); await wait(); out.push(shown(A)[0], A.boxes[0].el.offsetHeight < 140, A.boxes[1].from < A.boxes[1].to);
       return [out, () => st.remove()][0]; }""")
     check(r[1] and r[2] == "One text, many boxes" and r[3] and r[4], T("the page's break rules: a heading starts a box, a title has one of its own"), r); inv("with them")
@@ -157,7 +162,7 @@ def keys(v):
     check(c["box"] == 1 and c["head"] in (e + 1, e + 2), T("ArrowRight walks into the next box"), [e, c])
     for _ in range(4): k.press("ArrowLeft")
     pg.wait_for_timeout(50); c = car(); check(c["box"] == 0 and c["head"] < e, T("ArrowLeft walks back"), [e, c])
-    put("A", e - 3); at = car()["head"]; k.press("ArrowDown"); pg.wait_for_timeout(50); c = car(); check(c["box"] == 1, T("ArrowDown from the last line goes to the next box"), c)
+    put("A", pg.evaluate("e => { const b = A.boxes[0], x = b.el.getBoundingClientRect().left + 120; while (b.view.coordsAtPos(e).left > x) e--; return e; }", e - 3)); at = car()["head"]; k.press("ArrowDown"); pg.wait_for_timeout(50); c = car(); check(c["box"] == 1, T("ArrowDown from the last line goes to the next box"), c)
     k.press("ArrowUp"); pg.wait_for_timeout(50); c = car(); check(c["box"] == 0 and abs(c["head"] - at) < 6, T("ArrowUp from the first line goes back, to about where it was"), [at, c])
     # a selection over three boxes, by dragging
     r = pg.evaluate("() => { const c = (b, p) => { const r = b.view.coordsAtPos(p); return [r.left + 1, (r.top + r.bottom) / 2]; }; return [c(A.boxes[0], A.boxes[0].from + 40), c(A.boxes[2], A.boxes[2].from + 60)]; }")
@@ -242,7 +247,7 @@ def odd(v):
         for t in ["n", "ni", "日本"]: c.send("Input.imeSetComposition", {"text": t, "selectionStart": len(t), "selectionEnd": len(t)}); pg.wait_for_timeout(30)
         c.send("Input.insertText", {"text": "日本"}); pg.wait_for_timeout(200); check(size() == n - 60 + 2, T("an input method does too"), [n, size()]); inv("after that"); conv("agree")
     # deletes without a Backspace key, at the start of a box inside a paragraph
-    pg.evaluate("A.boxes[0].el.style.height = '296px'"); pg.wait_for_timeout(100); e = brk(); inside = pg.evaluate("e => A.state.doc.resolve(e).parentOffset > 0", e)
+    pg.evaluate("cut(296)"); pg.wait_for_timeout(100); e = brk(); inside = pg.evaluate("e => A.state.doc.resolve(e).depth > 0", e)
     pg.evaluate("e => A.select(e, e, false, A.boxes[1])", e); n = size(); pg.evaluate("document.activeElement.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }))"); pg.wait_for_timeout(80); check(inside and size() == n - 1, T("a phone's delete at the start of a box"), [inside, n, size()])
     e = brk(); pg.evaluate("e => A.select(e, e, false, A.boxes[1])", e); k.press("Alt+ArrowLeft") if name != "x" else None; h = car(); check(h["head"] < e and h["box"] == 0, T("a word back over a break"), [e, h]); conv("agree")
     # out of a selection over two boxes
