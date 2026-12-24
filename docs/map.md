@@ -27,6 +27,7 @@ flowchart LR
 | Single-file HTML pages | ✅ | scripts and styles only from the CDN allowlist |
 | Markdown documents | ✅ | GFM, task lists, footnotes, mermaid; sanitized. Kept to host markdown written elsewhere: agents are told to write live documents instead |
 | Live documents | ✅ | edited together in the browser and by agents (`update`), with cursors, offline edits kept on the device, checkpoints into versions; embeds (` ```embed ` blocks run as sandboxed HTML widgets) and mermaid diagrams in the editor (saved versions show an embed as its code); one replica, comments on characters' ids (see `docs/live.md`). What agents are told to make for writing people read |
+| Live texts in pages (`<live-text>`) | 🟡 | text in the boxes of an HTML page, edited together and by agents (`update` with `flow`), running from box to box; comments on its words; a new layout takes the old one's place without losing the caret (see `docs/flows.md`). Not tried on real phones or with screen readers; saved copies and print don't have the words' layout |
 | Versions, history, restore | ✅ | every change is a new version, stored gzipped |
 | Edit (find/replace) and rewrite | ✅ | `base_version` check refuses stale writes |
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |

@@ -10,8 +10,12 @@ This page explains how it works, what it promises, and where its limits are.
 The code is in `live_model.go` and `web/live_model.js` (the document and its
 operations, the same rules in both languages), `live.go` (the server's copy,
 storage, the WebSocket messages, checkpoints), `live_md.go` (markdown in and
-out), `live_ops.go` (an agent's `update` steps as operations) and
-`web/live.js` (the editor).
+out), `live_ops.go` (an agent's `update` steps as operations),
+`web/live_core.js` (the browser's copies, sync and editing) and `web/live.js`
+(the editor's page: toolbar, embeds, cursors, comments).
+
+An HTML page can hold live texts too, in boxes the agent places: they use all
+of this but `web/live.js`. See `docs/flows.md`.
 
 ## The document
 
@@ -318,6 +322,8 @@ one top-level node per block, so lists are flat blocks with a depth, like the
 model. It runs in the same sandboxed frame as documents: no network, no
 storage of its own. Its messages to the server and the copy it keeps on the
 device go through the viewer around it (`shell.js`), over postMessage.
+Everything but the toolbar, embeds, cursors and comments is in
+`web/live_core.js`, which the live texts of pages use as well.
 
 It has a toolbar, the usual keyboard shortcuts, markdown shortcuts while
 typing (`# `, `- `, `1. `, `[] `, `> `, ` ``` `, `---`), undo that only undoes
@@ -336,7 +342,7 @@ when it comes back. A page reloaded while offline shows the kept copy, with
 the unsent edits, read-only until the server answers: the service worker
 does not keep the editor's frame, so a cold start with no network at all
 does not open. The copy is written a second after typing stops (a quarter
-second while offline), and when the frame goes; the last quarter second of
+second while offline), when the connection drops, and when the frame goes; the last quarter second of
 offline typing can be lost if the whole tab closes. Once written, an edit
 never changes again: another tab of the same browser may pick it up from the
 record and send it. A tab replacing older tabs' records writes its own and

@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -58,6 +60,9 @@ func (s *Server) checkContent(kind, text string) error {
 			return oerr("too_large", "this is in too many pieces (formatting changes) for a live document")
 		}
 	}
+	if kind == kindHTML {
+		return s.checkFlows(text, nil)
+	}
 	return nil
 }
 
@@ -73,6 +78,11 @@ func mdTitle(md string) string {
 }
 
 func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps json.RawMessage) (*Artifact, []string, error) {
+	return s.opCreatePage(p, kind, title, desc, html, nil, caps)
+}
+
+// opCreatePage is opCreate with the first words of the page's flows (flows.go).
+func (s *Server) opCreatePage(p *Principal, kind, title, desc, html string, texts map[string]string, caps json.RawMessage) (*Artifact, []string, error) {
 	if !validKind(kind) {
 		return nil, nil, oerr("invalid_argument", "kind must be html, markdown or live")
 	}
@@ -89,6 +99,20 @@ func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps jso
 		return nil, nil, err
 	}
 	var warnings []string
+	if len(texts) > 0 {
+		if kind != kindHTML {
+			return nil, nil, oerr("invalid_argument", "flows are the live texts of a page: they go with html, not markdown")
+		}
+		if err := s.checkFlows(html, texts); err != nil {
+			return nil, nil, err
+		}
+		placed := flowsIn(html)
+		for _, n := range slices.Sorted(maps.Keys(texts)) {
+			if !slices.Contains(placed, n) {
+				warnings = append(warnings, fmt.Sprintf("flow %q has words but no box: they show nowhere until the page has <live-text flow=%q></live-text>", n, n))
+			}
+		}
+	}
 	if isDoc(kind) && len(caps) > 0 && string(caps) != "null" && string(caps) != "{}" {
 		return nil, nil, oerr("invalid_argument", "documents have no runtime; capabilities apply to html artifacts only")
 	}
@@ -97,11 +121,11 @@ func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps jso
 		if err != nil {
 			return nil, nil, oerr("invalid_argument", "capabilities: %v", err)
 		}
-		warnings = w
+		warnings = append(warnings, w...)
 	} else {
 		caps = nil
 	}
-	a, err := s.st.createArtifact(p.User.ID, kind, strings.TrimSpace(title), desc, html, caps, p.Label)
+	a, err := s.st.createPage(p.User.ID, kind, strings.TrimSpace(title), desc, html, texts, caps, p.Label)
 	return a, warnings, err
 }
 
@@ -163,7 +187,7 @@ func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string
 	if err := s.checkContent(kind, html); err != nil {
 		return nil, 0, err
 	}
-	na, err := s.st.writeVersion(a.ID, base, html, title, desc, p.Label, "")
+	na, err := s.writeHTML(a, base, html, title, desc, p.Label, "")
 	if err == errConflict {
 		return nil, 0, conflictErr(na, base)
 	}
@@ -172,6 +196,16 @@ func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string
 	}
 	s.hub.artifactChanged(na)
 	return na, 0, nil
+}
+
+// opRewriteFlow replaces the words of a page's flow. base is its rev, and
+// the rev that says md comes back.
+func (s *Server) opRewriteFlow(p *Principal, a *Artifact, flow string, base int, md string) (int, error) {
+	md = unescapeB(md) // copied from read (liveUpdate)
+	if err := s.checkFlows("", map[string]string{flow: md}); err != nil {
+		return 0, err
+	}
+	return s.liveReplace(flowKey(a.ID, flow), md, p.Label, "rewritten", &base, nil)
 }
 
 type Edit struct {
@@ -207,11 +241,15 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if a.Kind == kindLive {
 		return nil, oerr("invalid_argument", "%s is a live document: change it with update (find-and-replace is {\"op\":\"replace\",\"find\":...,\"with\":...}), which needs no base_version", a.ID)
 	}
-	// people commenting on a page's elements make versions that only add a
-	// thread's id (htmlanchor.go): edits based before them apply to the head
-	moved := false
+	// people make versions of a page as well: comments on its elements only add
+	// a thread's id (htmlanchor.go), words in its flows aren't in its HTML
+	// (flows.go). Edits based before those apply to the head
+	moved, same := false, false
 	if base != a.Head && a.Kind == kindHTML && base >= 1 && base < a.Head {
-		if moved, err = s.st.onlyAnchors(a.ID, base, a.Head); err != nil {
+		if moved, err = s.st.onlyAnchors(a.ID, base, a.Head); err == nil {
+			same, err = onlyWords(s.st.db, a.ID, base, a.Head)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -223,7 +261,7 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 		return nil, err
 	}
 	html, err := applyEdits(cur, edits)
-	if oe, ok := err.(*opError); ok && moved {
+	if oe, ok := err.(*opError); ok && moved && !same {
 		oe.Msg += fmt.Sprintf(" People commented on elements of the page since version %d, which put data-vitrine-comment attributes into it: the text may be there with one.", base)
 	}
 	if err != nil {
@@ -232,7 +270,7 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if err := s.checkContent(a.Kind, html); err != nil {
 		return nil, err
 	}
-	na, err := s.st.writeVersion(a.ID, a.Head, html, title, nil, p.Label, "")
+	na, err := s.writeHTML(a, a.Head, html, title, nil, p.Label, "")
 	if err == errConflict {
 		return nil, conflictErr(na, base)
 	}
@@ -252,10 +290,21 @@ func (s *Server) opRestore(id string, version, base int, author string) (*Artifa
 	if err != nil {
 		return nil, err
 	}
-	if a.Kind == kindLive {
-		if base != a.Head {
-			return nil, conflictErr(a, base)
+	if base != a.Head && a.Kind != kindMarkdown {
+		return nil, conflictErr(a, base)
+	}
+	if a.Kind == kindHTML { // its words too, so what people wrote since its base counts
+		na, err := s.restorePage(a, version, html, author, fmt.Sprintf("restored from v%d", version))
+		if err == errConflict {
+			return nil, conflictErr(na, base)
 		}
+		if err != nil {
+			return nil, err
+		}
+		s.hub.artifactChanged(na)
+		return na, nil
+	}
+	if a.Kind == kindLive {
 		if _, err := s.liveReplace(id, html, author, fmt.Sprintf("restored from v%d", version), nil, &base); err != nil {
 			return nil, err
 		}
@@ -308,15 +357,9 @@ func (s *Server) opShare(a *Artifact, who, level string, version int) ([]Grant, 
 		return nil, oerr("invalid_argument", "version %d does not exist (head is %d)", version, a.Head)
 	}
 	grant := func() error { return s.st.setGrant(a.ID, Grant{Audience: aud, Level: level, Pinned: version}) }
-	var err error
-	if a.Kind == kindLive {
-		// new readers may read the newest version (a revoked pin can leave a
-		// broader grant): it must not hold what was deleted since
-		err = s.liveSettle(a.ID, grant)
-	} else {
-		err = grant()
-	}
-	if err != nil {
+	// new readers may read the newest version (a revoked pin can leave a
+	// broader grant): it must not hold what was deleted since
+	if err := s.liveHold(a, func([]*liveDoc) error { return grant() }); err != nil {
 		return nil, err
 	}
 	s.hub.accessChanged(a.ID)

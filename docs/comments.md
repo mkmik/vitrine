@@ -9,7 +9,8 @@ and `comments.go` (storage and API).
 
 This page is about markdown documents. On a live document, characters keep
 their ids for good, so a thread simply names its words' first and last
-character: see "Comments" in `docs/live.md`.
+character: see "Comments" in `docs/live.md`. So does a thread on words of a
+live text in a page (`docs/flows.md`).
 
 ## The model
 
@@ -165,7 +166,8 @@ inside a span but never start or end one.
 An html page is the agent's own HTML, and often its scripts draw most of
 what shows. There are no words to follow through versions, so a thread on a
 page is on an element, and the page itself says which: the thread's id is
-in an attribute of the element, written into the page's source.
+in an attribute of the element, written into the page's source. (The live
+texts in a page do have words to follow: `docs/flows.md`.)
 
     <section data-vitrine-comment="c_x1 c_y2">
 

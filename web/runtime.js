@@ -55,6 +55,9 @@
     var m = ev.data;
     if (!m || m.__vitrine !== 1) return;
     switch (m.t) {
+      case 'wait': // the viewer has this version ready, but still shows the one before it (shell.js, loadNext)
+        waiting = true;
+        break;
       case 'hello':
         info = m.info;
         connected = !!m.info.connected;
@@ -85,11 +88,12 @@
     }
   });
 
+  var waiting = false;
   function waitHello(ms) {
     if (info) return Promise.resolve(info);
     if (!framed) return Promise.resolve(null);
     return new Promise(function (res) {
-      var t = setTimeout(function () { res(null); }, ms);
+      var t = setTimeout(function () { if (!waiting) res(null); }, ms);
       helloWaiters.push(function (i) { clearTimeout(t); res(i); });
     });
   }
@@ -126,7 +130,7 @@
     for (var i = 0; i < src.length; i++) {
       var s = src[i], d = dst[i];
       switch (s.tagName) {
-        case 'SCRIPT': case 'VITRINE-MARKS': d.remove(); break; // the comment marks (pick.js) are not the page
+        case 'SCRIPT': case 'VITRINE-MARKS': case 'VITRINE-BAR': d.remove(); break; // the comment marks (pick.js) and the text's bar (flow.js) are not the page
         case 'INPUT':
           if (s.type === 'checkbox' || s.type === 'radio') d.toggleAttribute('checked', s.checked); else d.setAttribute('value', s.value);
           break;

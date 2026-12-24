@@ -34,8 +34,8 @@ type Store struct {
 	pagesMu       sync.Mutex
 	pages         map[string]docMap // the pages of versions read last (comments.go)
 	pagesSize     int               // their characters
-	anchorsMu     sync.Mutex
-	anchors       map[string]map[string]int // where the threads are in the html pages read last (comments.go)
+	tagsMu        sync.Mutex
+	tags          map[string]pageTags // what vitrine reads from the tags of the html pages read last (comments.go)
 }
 
 const sqlSchema = `
@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS comments (
   src_end INTEGER NOT NULL DEFAULT 0,
   anchor_a TEXT NOT NULL DEFAULT '', -- on a live document: the words' first and last character (ids)
   anchor_b TEXT NOT NULL DEFAULT '',
+  flow TEXT NOT NULL DEFAULT '', -- the live text of a page the words are in (flows.go)
   resolved_at INTEGER NOT NULL DEFAULT 0,
   edited_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -190,7 +191,15 @@ CREATE TABLE IF NOT EXISTS deltas (
   data TEXT NOT NULL,
   PRIMARY KEY (artifact_id, version)
 );
--- live documents: every operation in order, and snapshots to start from (live.go)
+-- live texts in html pages: a flow's words from this version of its page on, as markdown (flows.go)
+CREATE TABLE IF NOT EXISTS flows (
+  artifact_id TEXT NOT NULL,
+  flow TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, flow, version)
+);
+-- live documents, and flows ("<artifact id>/<flow>"): every operation in order, and snapshots to start from (live.go)
 CREATE TABLE IF NOT EXISTS live_ops (
   artifact_id TEXT NOT NULL,
   rev INTEGER NOT NULL,
@@ -274,7 +283,7 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
-	for _, col := range []string{"anchor_a", "anchor_b"} { // one by one: a migration stopped between them is finished
+	for _, col := range []string{"anchor_a", "anchor_b", "flow"} { // one by one: a migration stopped between them is finished
 		if has, err = hasColumn(db, "comments", col); err != nil {
 			return err
 		}
@@ -592,22 +601,29 @@ func noNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 
 func plainText(html string) string {
 	t := tagRE.ReplaceAllString(noNUL(html), " ")
-	t = wsRE.ReplaceAllString(t, " ")
-	if len(t) > 200000 {
-		t = t[:200000]
-	}
-	return t
+	return wsRE.ReplaceAllString(t, " ")
 }
 
-func (s *Store) indexFTS(tx *Tx, a *Artifact, html string) error {
+const maxIndexed = 200000 // bytes of an artifact's text that searches look in
+
+// indexFTS indexes body (searchText) as what a's head says.
+func (s *Store) indexFTS(tx *Tx, a *Artifact, body string) error {
+	if len(body) > maxIndexed {
+		body = strings.ToValidUTF8(body[:maxIndexed], "")
+	}
 	if _, err := tx.Exec(`DELETE FROM artifacts_fts WHERE id=?`, a.ID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO artifacts_fts(id, title, description, body) VALUES(?,?,?,?)`, a.ID, noNUL(a.Title), noNUL(a.Description), plainText(html))
+	_, err := tx.Exec(`INSERT INTO artifacts_fts(id, title, description, body) VALUES(?,?,?,?)`, a.ID, noNUL(a.Title), noNUL(a.Description), body)
 	return err
 }
 
 func (s *Store) createArtifact(ownerID, kind, title, desc, html string, caps json.RawMessage, author string) (*Artifact, error) {
+	return s.createPage(ownerID, kind, title, desc, html, nil, caps, author)
+}
+
+// createPage is createArtifact with the first words of the page's flows (flows.go).
+func (s *Store) createPage(ownerID, kind, title, desc, html string, texts map[string]string, caps json.RawMessage, author string) (*Artifact, error) {
 	if len(caps) == 0 {
 		caps = json.RawMessage(`{}`)
 	}
@@ -628,25 +644,63 @@ func (s *Store) createArtifact(ownerID, kind, title, desc, html string, caps jso
 		a.ID, 1, gz([]byte(html)), len(html), author, a.CreatedAt); err != nil {
 		return nil, err
 	}
-	if err := s.indexFTS(tx, a, html); err != nil {
+	if a.Kind == kindHTML {
+		if err := putFlows(tx, a, html, texts); err != nil {
+			return nil, err
+		}
+	}
+	body, err := searchText(tx, a, html)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.indexFTS(tx, a, body); err != nil {
 		return nil, err
 	}
 	return a, tx.Commit()
 }
 
-// writeVersion appends version head+1 if base matches the head. title/desc nil = unchanged.
+// writeVersion appends version head+1 if base matches the head (a page's
+// base may be older, if only the words of its flows changed since).
+// title/desc nil = unchanged.
 func (s *Store) writeVersion(id string, base int, html string, title, desc *string, author, note string) (*Artifact, error) {
+	return s.writePage(id, max(base, 0), &html, nil, title, desc, author, note) // (callers say which: never anyBase)
+}
+
+const anyBase = -1
+
+// writePage is writeVersion for a page with flows (flows.go): texts are the
+// new words of those that changed, and html is nil when only words did.
+// with: what else to store, or nothing is.
+func (s *Store) writePage(id string, base int, html *string, texts map[string]string, title, desc *string, author, note string, with ...func(*Tx) error) (*Artifact, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	a, err := scanArtifact(tx.QueryRow(`SELECT `+artifactCols+` FROM artifacts WHERE id=?`+s.db.forUpdate(), id))
-	if err != nil {
+	if err == sql.ErrNoRows {
 		return nil, errNotFound
 	}
-	if base != a.Head {
-		return a, errConflict
+	if err != nil {
+		return nil, err
+	}
+	if base != a.Head && base != anyBase {
+		same := false // the words of its flows moved on, but the page is still base's
+		if a.Kind == kindHTML && base > 0 && base < a.Head {
+			if same, err = onlyWords(tx, a.ID, base, a.Head); err != nil {
+				return nil, err
+			}
+		}
+		if !same {
+			return a, errConflict
+		}
+	}
+	blob, src := []byte{}, ""
+	if html != nil {
+		src = *html
+		blob = gz([]byte(src))
+	} else if src, err = versionHTML(tx, a.ID, a.Head); err != nil {
+		return nil, err
 	}
 	a.Head++
 	a.UpdatedAt = now()
@@ -657,7 +711,7 @@ func (s *Store) writeVersion(id string, base int, html string, title, desc *stri
 		a.Description = noNUL(*desc)
 	}
 	if _, err := tx.Exec(`INSERT INTO versions(artifact_id, n, html, size, author, note, created_at) VALUES(?,?,?,?,?,?,?)`,
-		a.ID, a.Head, gz([]byte(html)), len(html), author, note, a.UpdatedAt); err != nil {
+		a.ID, a.Head, blob, len(src), author, note, a.UpdatedAt); err != nil {
 		if isUnique(err) {
 			a.Head--
 			return a, errConflict
@@ -667,7 +721,21 @@ func (s *Store) writeVersion(id string, base int, html string, title, desc *stri
 	if _, err := tx.Exec(`UPDATE artifacts SET head=?, title=?, description=?, updated_at=? WHERE id=?`, a.Head, a.Title, a.Description, a.UpdatedAt, a.ID); err != nil {
 		return nil, err
 	}
-	if err := s.indexFTS(tx, a, html); err != nil {
+	if a.Kind == kindHTML {
+		if err := putFlows(tx, a, src, texts); err != nil {
+			return nil, err
+		}
+	}
+	for _, f := range with {
+		if err := f(tx); err != nil {
+			return nil, err
+		}
+	}
+	body, err := searchText(tx, a, src)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.indexFTS(tx, a, body); err != nil {
 		return nil, err
 	}
 	return a, tx.Commit()
@@ -704,9 +772,17 @@ func (s *Store) setCapabilities(id string, caps json.RawMessage) error {
 	return err
 }
 
-func (s *Store) versionHTML(id string, n int) (string, error) {
+func (s *Store) versionHTML(id string, n int) (string, error) { return versionHTML(s.db, id, n) }
+
+// versionHTML is a version's content. A page's version that changed only the
+// words of its flows has none of its own: it is the version before's (flows.go).
+func versionHTML(q querier, id string, n int) (string, error) {
 	var b []byte
-	if err := s.db.QueryRow(`SELECT html FROM versions WHERE artifact_id=? AND n=?`, id, n).Scan(&b); err == sql.ErrNoRows {
+	err := q.QueryRow(`SELECT html FROM versions WHERE artifact_id=? AND n=?`, id, n).Scan(&b)
+	if err == nil && len(b) == 0 {
+		err = q.QueryRow(`SELECT html FROM versions WHERE artifact_id=? AND n<? AND length(html)>0 ORDER BY n DESC LIMIT 1`, id, n).Scan(&b)
+	}
+	if err == sql.ErrNoRows {
 		return "", errNotFound
 	} else if err != nil {
 		return "", err
@@ -730,11 +806,14 @@ func (s *Store) versions(id string) ([]VersionInfo, error) {
 	return out, nil
 }
 
-// liveRemove deletes a live document's operations and snapshots: after a
-// delete, for any a push stored while the delete was under way.
-func (s *Store) liveRemove(id string) error {
-	for _, q := range []string{`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`} {
-		if _, err := s.db.Exec(q, id); err != nil {
+// liveRemove deletes the operations and snapshots of an artifact's live
+// texts, its flows' too ("<id>/<flow>"; "0" comes right after "/"): with the
+// artifact, and after, for any a push stored while the delete was under way.
+func liveRemove(db interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, id string) error {
+	for _, t := range []string{"live_ops", "live_snaps"} {
+		if _, err := db.Exec(`DELETE FROM `+t+` WHERE artifact_id=? OR artifact_id>? AND artifact_id<?`, id, id+"/", id+"0"); err != nil {
 			return err
 		}
 	}
@@ -750,10 +829,13 @@ func (s *Store) deleteArtifact(id string) error {
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
 		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
 		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`,
-		`DELETE FROM live_ops WHERE artifact_id=?`, `DELETE FROM live_snaps WHERE artifact_id=?`, `DELETE FROM access_requests WHERE artifact_id=?`} {
+		`DELETE FROM flows WHERE artifact_id=?`, `DELETE FROM access_requests WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}
+	}
+	if err := liveRemove(tx, id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
