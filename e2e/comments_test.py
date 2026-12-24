@@ -63,6 +63,10 @@ def frame_of(pg):
     # the viewer's frame once its document is in (WebKit names a sandboxed frame about:blank, so not by URL)
     return wait_for(lambda: (lambda f: f.evaluate("!!document.getElementById('doc')") and f)(pg.locator("#frame").element_handle().content_frame()))
 
+def settle(f):
+    """the editor reads the selection on selectionchange, which comes a little later: a paste before that goes to the old place"""
+    f.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))))")
+
 def select(f, words, last=False):
     """selects the first occurrence of words in the document (or the last in the first text that has them), as a reader would"""
     f.evaluate("""([w, last]) => {
@@ -75,6 +79,7 @@ def select(f, words, last=False):
       }
       throw new Error('not found: ' + w);
     }""", [words, last])
+    settle(f)
 
 def marked(f, name="vc"):
     """the words under each highlight called name"""
@@ -310,7 +315,7 @@ def caret(f, words, end=True):
       }
       throw new Error('not found: ' + w);
     }""", [words, end])
-    f.wait_for_timeout(100)  # the editor reads the selection on selectionchange
+    settle(f)
 
 def note(f, i=0):
     n = f.locator(".vc-card .vc-note")
