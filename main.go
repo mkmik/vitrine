@@ -60,6 +60,7 @@ type Config struct {
 	RedirectHosts     []string      `env:"VITRINE_OAUTH_REDIRECT_HOSTS" name:"oauth-redirect-hosts" help:"extra hosts allowed as OAuth redirect URIs"`
 	MaxVersionBytes   int           `env:"VITRINE_MAX_VERSION_BYTES" default:"16777216"`
 	MaxFilesBytes     int           `env:"VITRINE_MAX_FILES_BYTES" default:"67108864" help:"the files next to one html page, together"`
+	MaxFilesHistBytes int           `env:"VITRINE_MAX_FILES_HISTORY_BYTES" default:"536870912" help:"the files of all versions of one html page, together"`
 	MaxDocBytes       int           `env:"VITRINE_MAX_DOC_BYTES" default:"262144"`
 	MaxDocs           int           `env:"VITRINE_MAX_DOCS" default:"25000"`
 	SampleRPM         int           `env:"VITRINE_SAMPLE_RPM" name:"sample-rpm" default:"30"`

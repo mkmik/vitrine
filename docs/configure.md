@@ -24,7 +24,8 @@ VITRINE_LLM_URL=                # Anthropic Messages endpoint for the page `samp
 VITRINE_LLM_HEADER=             # e.g. "x-api-key: ..." for api.anthropic.com
 VITRINE_MODEL_QUICK / _DEFAULT / _COMPLEX
 VITRINE_MAX_VERSION_BYTES=16777216   # one version of a page or document
-VITRINE_MAX_FILES_BYTES=67108864     # the files next to one HTML page, together; every version that changes one keeps the old bytes too
+VITRINE_MAX_FILES_BYTES=67108864     # the files next to one HTML page, together
+VITRINE_MAX_FILES_HISTORY_BYTES=536870912 # the files of all versions of one page, together: old versions keep theirs, so a file counts again each time it changes
 VITRINE_METRICS_ADDR=           # e.g. 0.0.0.0:9090: Prometheus metrics at /metrics on this separate address; empty = off
 ```
 
