@@ -120,6 +120,23 @@
       return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.readAsDataURL(b); });
     });
   }
+  // a sheet's rules, with what they name of the page's own files (images, fonts) in them
+  function sheetText(sheet) {
+    var own = new URL('.', location.href).href, got = Object.create(null), jobs = [], RE = /url\(\s*(["']?)([^"')]+)\1\s*\)/g;
+    return new Promise(function (res) {
+      res(Array.prototype.map.call(sheet.cssRules, function (r) { return r.cssText; }).join('\n'));
+    }).catch(function () { // it is from another origin, as the page's own files are
+      return fetch(sheet.href).then(function (r) { return r.ok ? r.text() : Promise.reject(); });
+    }).then(function (css) {
+      css.replace(RE, function (_, q, u) {
+        var at; try { at = new URL(u, sheet.href || location.href).href; } catch (e) { }
+        if (!at || at.indexOf(own) || u[0] === '#' || got[u]) return;
+        got[u] = u;
+        jobs.push(toDataURL(at).then(function (d) { got[u] = d; }, function () { }));
+      });
+      return Promise.all(jobs).then(function () { return css.replace(RE, function (m, q, u) { return got[u] ? 'url("' + got[u] + '")' : m; }); });
+    });
+  }
   // ratio: the thumbnail's height / width; a wide window takes in more of the page below to fill it
   // top: from the top of the page, not where it is scrolled to
   function snapshot(ratio, top) {
@@ -147,10 +164,9 @@
           }
           break;
         case 'STYLE': case 'LINK': // rules added from script, and CDN sheets, aren't in the markup: copy them in
-          if (s.sheet) try {
-            var css = Array.prototype.map.call(s.sheet.cssRules, function (r) { return r.cssText; }).join('\n');
-            if (s.tagName === 'STYLE') d.textContent = css; else { var st = document.createElement('style'); st.textContent = css; d.replaceWith(st); }
-          } catch (e) { }
+          if (s.sheet) jobs.push(sheetText(s.sheet).then(function (d, media, css) {
+            var st = document.createElement('style'); st.textContent = css; st.media = media; d.replaceWith(st);
+          }.bind(null, d, s.media), function () { }));
           break;
       }
     }

@@ -23,6 +23,8 @@ VITRINE_SESSION_TTL=720h        # how long a browser stays signed in (Go duratio
 VITRINE_LLM_URL=                # Anthropic Messages endpoint for the page `sample` capability; empty = off
 VITRINE_LLM_HEADER=             # e.g. "x-api-key: ..." for api.anthropic.com
 VITRINE_MODEL_QUICK / _DEFAULT / _COMPLEX
+VITRINE_MAX_VERSION_BYTES=16777216   # one version of a page or document
+VITRINE_MAX_FILES_BYTES=67108864     # the files next to one HTML page, together; every version that changes one keeps the old bytes too
 VITRINE_METRICS_ADDR=           # e.g. 0.0.0.0:9090: Prometheus metrics at /metrics on this separate address; empty = off
 ```
 
@@ -60,7 +62,18 @@ start with a configuration that would let anyone sign in as anyone.
 `proxy` mode reads identity only at `GET /auth/proxy`: that is the one path the
 proxy must protect (and set the headers on). Everything else must pass through
 unauthenticated, because agents reach `/mcp`, `/api/v1/*`, `/.well-known/*` and
-`/oauth/*` with their own tokens, and public links need no account.
+`/oauth/*` with their own tokens, public links need no account, and a page's
+files (`/c/*`) are asked for without cookies: the page is sandboxed, so the
+browser leaves them out. That holds for any proxy in front that wants its own
+cookie: with `/c/` behind it, pages show but their files don't load. The address
+of a file has a key in it instead: whoever gets it can open that page's files
+without signing in, until the person it came from signs out or loses access.
+
+A proxy should also pass the `Host` header on as it came. Then vitrine's own
+pages run only vitrine's scripts; otherwise they accept any from this address.
+
+Files that an agent uploads for a page wait in the temporary folder (`TMPDIR`,
+else `/tmp`) while they arrive, so vitrine needs one it can write to.
 
 ```
 # plain headers (oauth2-proxy defaults shown)

@@ -1,5 +1,5 @@
 // vitrine is a self-hosted artifact server: agents create, read and iterate on
-// single-file HTML artifacts over MCP; people view them in a shell that live
+// HTML artifacts over MCP; people view them in a shell that live
 // reloads, shares, and gives pages a Claude-artifacts-compatible runtime
 // (db, room, sample, user).
 package main
@@ -59,6 +59,7 @@ type Config struct {
 	CDNs              []string      `env:"VITRINE_CDNS" name:"cdns" default:"https://cdnjs.cloudflare.com,https://cdn.jsdelivr.net,https://unpkg.com,https://esm.sh,https://cdn.tailwindcss.com,https://fonts.googleapis.com,https://fonts.gstatic.com"`
 	RedirectHosts     []string      `env:"VITRINE_OAUTH_REDIRECT_HOSTS" name:"oauth-redirect-hosts" help:"extra hosts allowed as OAuth redirect URIs"`
 	MaxVersionBytes   int           `env:"VITRINE_MAX_VERSION_BYTES" default:"16777216"`
+	MaxFilesBytes     int           `env:"VITRINE_MAX_FILES_BYTES" default:"67108864" help:"the files next to one html page, together"`
 	MaxDocBytes       int           `env:"VITRINE_MAX_DOC_BYTES" default:"262144"`
 	MaxDocs           int           `env:"VITRINE_MAX_DOCS" default:"25000"`
 	SampleRPM         int           `env:"VITRINE_SAMPLE_RPM" name:"sample-rpm" default:"30"`

@@ -374,10 +374,10 @@ func (s *Server) liveHold(a *Artifact, f func(ds []*liveDoc) error) error {
 // its flows have right now, and who may only see the page hears no more of
 // those it has no place for.
 // ponytail: loads every flow, as one may have unsaved words from before a restart; ask the store which, if pages with hundreds are common
-func (s *Server) writeHTML(a *Artifact, base int, src string, title, desc *string, author, note string) (*Artifact, error) {
+func (s *Server) writeHTML(a *Artifact, base int, src string, title, desc *string, author, note string, with ...func(*Tx, *Artifact) error) (*Artifact, error) {
 	var na *Artifact
 	err := s.liveHold(a, func(ds []*liveDoc) (err error) {
-		if na, err = s.st.writeVersion(a.ID, base, src, title, desc, author, note); err == nil {
+		if na, err = s.st.writePage(a.ID, max(base, 0), &src, nil, title, desc, author, note, with...); err == nil {
 			s.viewersOut(ds, src)
 		}
 		return err
@@ -386,8 +386,8 @@ func (s *Server) writeHTML(a *Artifact, base int, src string, title, desc *strin
 }
 
 // restorePage makes page a's HTML src and the words of its flows what they
-// were at version n, as one new version: all of it or, if something fails,
-// nothing. A flow n didn't have keeps its words.
+// were at version n, and its files, as one new version: all of it or, if
+// something fails, nothing. A flow n didn't have keeps its words.
 // errConflict, with the page as it is now: its HTML changed since a was read.
 func (s *Server) restorePage(a *Artifact, n int, src, author, note string) (*Artifact, error) {
 	texts, err := flowTexts(s.st.db, a.ID, n)
@@ -436,7 +436,7 @@ func (s *Server) restorePage(a *Artifact, n int, src, author, note string) (*Art
 			changes = append(changes, change{d, logged, d.snapDue()})
 			put[d.flow] = d.m.markdown()
 		}
-		na, err = s.st.writePage(a.ID, a.Head, &src, put, nil, nil, author, note, func(tx *Tx) error {
+		na, err = s.st.writePage(a.ID, a.Head, &src, put, nil, nil, author, note, restoreFiles(n), func(tx *Tx, _ *Artifact) error {
 			for _, c := range changes {
 				if err := liveAppend(tx, c.d.id, c.logged, c.d.rev, c.snap); err != nil {
 					return fmt.Errorf("saving %s: %w", c.d.id, err)

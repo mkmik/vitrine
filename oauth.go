@@ -192,9 +192,9 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if ru.Host != "" {
 		target = ru.Scheme + "://" + ru.Host
 	}
-	s.securityHeaders(w)
+	s.securityHeaders(w, r)
 	// Chrome applies form-action to the redirect that follows the POST too.
-	w.Header().Set("Content-Security-Policy", strings.Replace(s.shellCSP(), "form-action 'self'", "form-action 'self' "+target, 1))
+	w.Header().Set("Content-Security-Policy", strings.Replace(s.shellCSP(r), "form-action 'self'", "form-action 'self' "+target, 1))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Connect %[1]s</title>
 <link rel=stylesheet href="/static/app.css"><main class="consent"><h1>Connect <b>%[1]s</b>?</h1>

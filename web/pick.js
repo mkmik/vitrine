@@ -13,9 +13,9 @@
   'use strict';
   var W = window, P = W.parent, D = document;
   if (!P || P === W) return;
-  // the version this page is (/c/<id>/<n>), read before the page's scripts run: the viewer
+  // the version this page is (/c/<id>/<n>, or ?v=<n> in the folder of its files), read before the page's scripts run: the viewer
   // takes ordinals only from the page it asked for, not the one still there while it loads
-  var V = +location.pathname.split('/')[3] || 0;
+  var V = +(new URLSearchParams(location.search).get('v') || location.pathname.split('/')[3]) || 0;
   var AT = 'data-vitrine-at', KEY = 'data-vitrine-key', layer = null, box = null, picking = false, marks = [], tick = 0;
   function send(m) { m.__vitrine_pick = 1; try { P.postMessage(m, '*'); } catch (e) { } }
   // the overlay: its own element names, so the page's styles for div don't reach it;
