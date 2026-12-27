@@ -8,7 +8,7 @@ import (
 )
 
 // copyTables are copied in this order; the search index is rebuilt instead.
-var copyTables = []string{"users", "sessions", "tokens", "oauth_clients", "oauth_codes", "login_states", "artifacts", "versions", "grants", "docs", "thumbs", "folders", "folder_items", "stars", "comments", "deltas", "flows", "live_ops", "live_snaps", "access_requests"}
+var copyTables = []string{"users", "sessions", "tokens", "oauth_clients", "oauth_codes", "login_states", "artifacts", "versions", "grants", "docs", "thumbs", "folders", "folder_items", "stars", "comments", "deltas", "flows", "files", "blobs", "secrets", "live_ops", "live_snaps", "access_requests"}
 
 // cmdMigrateStore copies a whole store between backends, either way:
 //
@@ -57,6 +57,9 @@ func migrateStore(src, dst *Store) (map[string]int, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM secrets`); err != nil { // a server that was started on it made its own
+		return nil, err
+	}
 	counts := map[string]int{}
 	for _, t := range copyTables {
 		rows, err := src.db.Query(`SELECT * FROM ` + t)

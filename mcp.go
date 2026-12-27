@@ -41,7 +41,7 @@ const serverInstructions = `vitrine hosts artifacts at stable links. Pick the ki
 - Live document (create with markdown and live: true): the default for anything people read: explainers, design docs, specs, plans, reports, notes. People edit it and comment on it together while you change it with update, and an ` + "```embed" + ` code block is a small interactive HTML widget (a simulation, a chart with sliders, a diagram to click through) right where the text needs it. Prefer it to a page whenever words carry the content: text and comments stay put across edits, which a page's script-drawn layout can't promise. Call guide with topic live first.
 - HTML page (create with html): when the whole thing is one app, tool, game, dashboard or slide deck, or needs shared data (db), presence (room), a model (sample) or the viewer (user) through await claude.use(name), the same API as Claude artifacts. Call guide first for those. When the layout is yours but the words are for people to edit, put them in <live-text flow="name"> boxes: people edit and comment on them in the page, together, and the text runs from box to box (guide topic flows).
 - Markdown document (markdown without live): only to host markdown written elsewhere as it is (a README, an exported report); no editing in the browser, no embeds.
-Give the user the link. Change pages and markdown documents with edit (exact find-and-replace) or rewrite, passing base_version = the version you last saw; open views reload by themselves. When the content is already a file on disk, call upload rather than writing it out again. When the user pastes a link, call read first.`
+Give the user the link. Change pages and markdown documents with edit (exact find-and-replace) or rewrite, passing base_version = the version you last saw; open views reload by themselves. When the content is already a file on disk, or a page needs files next to it (images, scripts, data, wasm), call upload rather than writing it out again. When the user pastes a link, call read first.`
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.bearer(r)
@@ -241,7 +241,7 @@ func toolDefs() []map[string]any {
 		{"name": "guide", "description": "How to write each kind of artifact: live documents and their embeds (topic live), page rules and the CDN allowlist, and the db / room / sample / user capabilities behind await claude.use(name), with patterns. Call before writing a live document or a page that keeps data, shows other viewers, or calls a model.",
 			"inputSchema": schema(map[string]any{"topic": map[string]any{"type": "string", "enum": append(slices.Clone(guideTopics), "all"), "description": "Default overview."}}),
 			"annotations": readOnly},
-		{"name": "create", "description": "Create a new artifact; returns its stable link (give it to the user) and version 1. If the content is already a file on disk, use upload instead. Three kinds: (1) Live document, markdown with live: true: the default for writing people read (explainers, design docs, specs, plans, reports). People edit and comment on it together, and ```embed code blocks run small interactive HTML widgets inside it (guide topic live). (2) Page, html: one self-contained page, for an app, game, dashboard or deck, or one that uses shared storage, presence or AI through claude.use() (call guide first; scripts and styles load only from the CDN allowlist). (3) Markdown document, markdown without live: hosts markdown written elsewhere as it is (GFM, tables, footnotes, ```mermaid); no editing in the browser, no embeds.",
+		{"name": "create", "description": "Create a new artifact; returns its stable link (give it to the user) and version 1. If the content is already a file on disk, use upload instead. Three kinds: (1) Live document, markdown with live: true: the default for writing people read (explainers, design docs, specs, plans, reports). People edit and comment on it together, and ```embed code blocks run small interactive HTML widgets inside it (guide topic live). (2) Page, html: one self-contained page, for an app, game, dashboard or deck, or one that uses shared storage, presence or AI through claude.use() (call guide first; scripts and styles load only from the CDN allowlist, or from files next to the page: upload adds those). (3) Markdown document, markdown without live: hosts markdown written elsewhere as it is (GFM, tables, footnotes, ```mermaid); no editing in the browser, no embeds.",
 			"inputSchema": schema(map[string]any{
 				"title":        str("Short title. For markdown it defaults to the first # heading."),
 				"html":         str("The complete HTML document (for a page)."),
@@ -254,6 +254,7 @@ func toolDefs() []map[string]any {
 		{"name": "read", "description": "Read an artifact: its kind (html, markdown or live), the content of its head (or a given version), the head version, title and capabilities. Call this when the user pastes a link, and before editing an artifact you did not just write. A live document comes as blocks with ids and hashes, as it is this moment (rev); the options below apply to live documents only.",
 			"inputSchema": schema(map[string]any{"id": idArg, "version": num("Optional version; default the head (for a live document: as it is now)."),
 				"flow":      str("HTML pages: read this live text of the page (reading the page lists them), as a live document is read."),
+				"path":      str("HTML pages: read this text file of the page, e.g. js/app.js (reading the page lists its files)."),
 				"outline":   map[string]any{"type": "boolean", "description": "Live: cut long blocks to their first line."},
 				"block":     str("Live: only this block id."),
 				"find":      str("Live: only blocks whose text contains these words (case ignored)."),
@@ -282,15 +283,16 @@ func toolDefs() []map[string]any {
 					"value":    map[string]any{"description": "format: true (or the URL for link); false removes the mark."},
 				}, "op")},
 			}, "id", "ops")},
-		{"name": "edit", "description": "Change an artifact's content (HTML or markdown text) with exact find-and-replace edits, applied in order. Each old_text must occur exactly once; all edits apply or none do. Creates a new version; open views reload. base_version must be the head you last saw, or the call is refused with the current head.",
+		{"name": "edit", "description": "Change an artifact's content (HTML or markdown text) with exact find-and-replace edits, applied in order. Each old_text must occur exactly once; all edits apply or none do. With path, changes that text file of an HTML page instead. Creates a new version; open views reload. base_version must be the head you last saw, or the call is refused with the current head.",
 			"inputSchema": schema(map[string]any{
 				"id": idArg, "base_version": num("The version these edits apply to (the head)."),
 				"edits": map[string]any{"type": "array", "items": schema(map[string]any{"old_text": str("Exact text to replace."), "new_text": str("Replacement (may be empty).")}, "old_text", "new_text")},
+				"path":  str("HTML pages: the text file of the page to change, e.g. js/app.js, instead of its HTML."),
 				"title": str("Optional new title."),
 			}, "id", "base_version", "edits")},
 		{"name": "rewrite", "description": "Replace an artifact's whole content, creating a new version; open views reload. Pass html for an html artifact or markdown for a markdown or live one (the kind cannot change). base_version must be the head you last saw; for a live document, the rev of your read. If the new content is already a file on disk, use upload instead.",
 			"inputSchema": schema(map[string]any{"id": idArg, "base_version": num("The head you last saw."), "html": str("The complete new HTML (html artifacts)."), "markdown": str("The complete new markdown (markdown and live artifacts, and with flow)."), "flow": str("With markdown: replace this live text of a page, and leave the page as it is; base_version is then the rev of your read of it."), "title": str("Optional new title."), "description": str("Optional new description.")}, "id", "base_version")},
-		{"name": "upload", "description": "Create an artifact, or replace one's whole content, from a file on disk, without writing the content out: use it instead of create or rewrite when the content is already a file, or is large, and you can run shell commands. Returns a curl command that works once, within 10 minutes; run it with the file's path, and it prints what create or rewrite returns.",
+		{"name": "upload", "description": "Create an artifact, or replace one's whole content, from a file on disk, without writing the content out: use it instead of create or rewrite when the content is already a file, or is large, and you can run shell commands. Returns a curl command that works once, within 10 minutes; run it with the file's path, and it prints what create or rewrite returns. An HTML page can have files next to it (scripts, styles, images, fonts, data, wasm), which it loads by relative path: list them in files, and the command sends them all, as one version.",
 			"inputSchema": schema(map[string]any{
 				"kind":         map[string]any{"type": "string", "enum": []string{kindHTML, kindMarkdown, kindLive}, "description": "New artifact: what the file holds; the kinds of create (live: markdown, as a live document)."},
 				"id":           str("New version: the artifact id, or any link to it. Leave it out for a new artifact."),
@@ -298,6 +300,8 @@ func toolDefs() []map[string]any {
 				"title":        str("Title. Required for a new html page; for a new document it defaults to the first # heading."),
 				"description":  str("Optional one-line description."),
 				"capabilities": map[string]any{"type": "object", "description": "New html page only: as in create."},
+				"files":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": `HTML pages: the files to send, by the relative path the page loads them from, e.g. ["index.html", "js/app.js", "img/logo.png"]. index.html is the page itself: a new artifact needs it; leave it out to keep the page's HTML. The page's other files stay.`},
+				"remove":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "New version of an HTML page: files to take away, by path. Without files it happens at once, with no command to run."},
 			})},
 		{"name": "list", "description": "List artifacts you own or that are shared with you, newest first.",
 			"inputSchema": schema(map[string]any{"limit": num("Default 30, max 200."), "before": num("Pagination: updated_at of the last item seen.")}),
@@ -362,16 +366,32 @@ type toolArgs struct {
 	Flow         string            `json:"flow"`
 	Flows        map[string]string `json:"flows"`
 	Ops          []UpdateOp        `json:"ops"`
+	Files        []string          `json:"files"`
+	Remove       []string          `json:"remove"`
 	liveReadArgs
+	change *fileChange // what an upload brought
 }
 
-func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.RawMessage) (res *toolResult) {
-	defer func() { countToolCall(name, ms != nil, res) }()
+func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.RawMessage) *toolResult {
 	var a toolArgs
 	if len(args) > 0 && string(args) != "null" {
 		if err := json.Unmarshal(args, &a); err != nil {
-			return toolError("invalid_argument", "arguments: "+err.Error(), nil)
+			res := toolError("invalid_argument", "arguments: "+err.Error(), nil)
+			countToolCall(name, ms != nil, res)
+			return res
 		}
+	}
+	return s.runTool(p, ms, name, a)
+}
+
+func (s *Server) runTool(p *Principal, ms *mcpSession, name string, a toolArgs) (res *toolResult) {
+	defer func() { countToolCall(name, ms != nil, res) }()
+	if a.Path == pageFile && (name == "read" || name == "edit") {
+		a.Path = "" // the page itself, as upload calls it
+	}
+	var with []func(*Tx, *Artifact) error
+	if a.change != nil {
+		with = append(with, s.putFiles(a.change))
 	}
 	needBase := func() (int, *toolResult) {
 		if a.BaseVersion == nil {
@@ -415,7 +435,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		for n, md := range a.Flows {
 			a.Flows[n] = unescapeB(md)
 		}
-		art, warnings, err := s.opCreatePage(p, kind, deref(a.Title), deref(a.Description), text, a.Flows, a.Capabilities)
+		art, warnings, err := s.opCreatePage(p, kind, deref(a.Title), deref(a.Description), text, a.Flows, a.Capabilities, with...)
 		if err != nil {
 			return errResult(err)
 		}
@@ -431,6 +451,7 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
+		s.listFiles(art, art.Head, out)
 		var extra []string
 		if ms != nil && ms.guideShown.CompareAndSwap(false, true) {
 			extra = append(extra, guideShort(s.cfg))
@@ -491,8 +512,22 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 			out["note"] = fmt.Sprintf("These are the words of this live text at version %d of the page. To change it, read it without a version: update works on it as it is now.", shown)
 			return textResult(out, escapeB(texts[a.Flow]))
 		}
+		if a.Path != "" {
+			text, size, err := s.fileText(art, shown, a.Path, maxFileText)
+			if err != nil {
+				return errResult(err)
+			}
+			out["path"], out["size"] = a.Path, size
+			if len(text) < size {
+				out["note"] = fmt.Sprintf("Only the first %d bytes are shown.", len(text))
+			}
+			return textResult(out, text)
+		}
 		html, err := s.st.versionHTML(art.ID, shown)
 		if err != nil {
+			return errResult(err)
+		}
+		if err := s.listFiles(art, shown, out); err != nil {
 			return errResult(err)
 		}
 		fs, err := s.pageFlows(art, acc, shown, follow)
@@ -524,11 +559,25 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if e != nil {
 			return e
 		}
-		art, err := s.opEdit(p, a.ID, base, a.Edits, a.Title)
+		var art *Artifact
+		var err error
+		switch {
+		case a.change != nil:
+			art, err = s.opFiles(p, a.ID, base, a.change, a.Title, a.Description)
+		case a.Path != "":
+			art, err = s.opEditFile(p, a.ID, base, a.Path, a.Edits, a.Title)
+		default:
+			art, err = s.opEdit(p, a.ID, base, a.Edits, a.Title)
+		}
 		if err != nil {
 			return errResult(err)
 		}
-		out := map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head, "applied": len(a.Edits)}
+		out := map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head}
+		if a.change != nil {
+			s.listFiles(art, art.Head, out)
+		} else {
+			out["applied"] = len(a.Edits)
+		}
 		if same, err := onlyWords(s.st.db, art.ID, base, art.Head-1); err == nil && !same { // applied to a later page, with threads people added since (opEdit)
 			out["note"] = fmt.Sprintf("People commented on elements of the page after version %d: it applied to version %d, which has their data-vitrine-comment ids. Read the page before an edit that touches those elements.", base, art.Head-1)
 		}
@@ -589,13 +638,16 @@ func (s *Server) callTool(p *Principal, ms *mcpSession, name string, args json.R
 		if ce != nil {
 			return ce
 		}
-		art, rev, err := s.opRewrite(p, a.ID, base, kind, text, a.Title, a.Description)
+		art, rev, err := s.opRewrite(p, a.ID, base, kind, text, a.Title, a.Description, with...)
 		if err != nil {
 			return errResult(err)
 		}
 		out := map[string]any{"id": art.ID, "url": s.artifactURL(art.ID), "version": art.Head}
 		if art.Kind == kindLive {
 			out["rev"] = rev
+		}
+		if a.change != nil {
+			s.listFiles(art, art.Head, out)
 		}
 		s.warnDropped(art, out)
 		s.warnUnplaced(art, out)
@@ -795,6 +847,8 @@ func writeToolResult(w http.ResponseWriter, tool string, res *toolResult) {
 				if _, live := r["rev"]; live {
 					key = "document"
 				}
+			} else if ok && r["path"] != nil {
+				key = "text"
 			}
 			out[key] = res.Content[1]["text"]
 		}

@@ -67,7 +67,7 @@ func (s *Store) accessRequests(owner *User) ([]AccessRequest, error) {
 // no title or content, only a way to ask the owner. 403, so the service
 // worker keeps no copy of it (web/sw.js).
 func (s *Server) privatePage(w http.ResponseWriter, r *http.Request, a *Artifact, u *User) {
-	s.renderPage(w, "private.html", s.bootFor(r, map[string]any{"title": "Private artifact", "status": http.StatusForbidden,
+	s.renderPage(w, r, "private.html", s.bootFor(r, map[string]any{"title": "Private artifact", "status": http.StatusForbidden,
 		"private": map[string]any{"id": a.ID, "requested": s.st.requestedAccess(a.ID, u.ID)}}))
 }
 

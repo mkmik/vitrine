@@ -24,7 +24,7 @@ flowchart LR
 
 | Feature | State | Notes |
 |---|---|---|
-| Single-file HTML pages | ✅ | scripts and styles only from the CDN allowlist |
+| HTML pages | ✅ | scripts and styles only from the CDN allowlist and the page's own files |
 | Markdown documents | ✅ | GFM, task lists, footnotes, mermaid; sanitized. Kept to host markdown written elsewhere: agents are told to write live documents instead |
 | Live documents | ✅ | edited together in the browser and by agents (`update`), with cursors, offline edits kept on the device, checkpoints into versions; embeds (` ```embed ` blocks run as sandboxed HTML widgets) and mermaid diagrams in the editor (saved versions show an embed as its code); one replica, comments on characters' ids (see `docs/live.md`). What agents are told to make for writing people read |
 | Live texts in pages (`<live-text>`) | 🟡 | text in the boxes of an HTML page, edited together and by agents (`update` with `flow`), running from box to box; comments on its words; a new layout takes the old one's place without losing the caret (see `docs/flows.md`). Not tried on real phones or with screen readers; saved copies and print don't have the words' layout |
@@ -32,7 +32,7 @@ flowchart LR
 | Edit (find/replace) and rewrite | ✅ | `base_version` check refuses stale writes |
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
 | Import HTML / markdown files | ✅ | `vitrinectl import` |
-| Multi-file artifacts | ⬜ | |
+| Files next to a page | ✅ | scripts, images, fonts, data, wasm, loaded by relative path; part of each version. Agents send them with `upload` (`files`, `remove`), and `read` and `edit` text ones (`path`). HTML pages only: a live document can't show an image from a file yet; "Page source" saves the HTML without them |
 | Comments | 🟡 | documents (markdown and live): select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Pages (html): pick an element, as in a browser's inspector; the thread's id goes into the page on that element, and `read` gives agents the open threads (see "Comments on pages" in `docs/comments.md`); no editing your own words there yet. Not in MCP for documents yet |
 | Version compaction | ⬜ | |
 
@@ -42,7 +42,7 @@ flowchart LR
 |---|---|---|
 | MCP server (streamable HTTP) | ✅ | `guide`, `create`, `read`, `edit`, `update`, `rewrite`, `upload`, `list`, `search`, `history`, `restore`, `share`, `declare`, `db_*`, `delete` |
 | Same tools over plain HTTP | ✅ | `/api/v1/tools/<name>` |
-| Upload from a file | ✅ | `upload` gives the agent a one-time `curl` command, so a large page does not go through the model |
+| Upload from a file | ✅ | `upload` gives the agent a one-time `curl` command, so a large page, or a page's files, do not go through the model |
 | OAuth 2.1 for MCP clients | ✅ | dynamic registration, PKCE, rotating refresh tokens |
 | Personal API tokens | ✅ | `/settings` or `vitrinectl token` |
 | Scoped agent tokens | ⬜ | a token can do everything its user can |

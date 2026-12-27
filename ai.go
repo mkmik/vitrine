@@ -79,21 +79,12 @@ func (s *Server) apiSample(w http.ResponseWriter, r *http.Request) {
 		sampleErr(w, 429, "rate_limited", "too many model calls, try again shortly")
 		return
 	}
-	s.mu.Lock()
-	if s.sampleBusy[key] >= 3 {
-		s.mu.Unlock()
+	leave, ok := s.enter("sample:"+key, 3)
+	if !ok {
 		sampleErr(w, 429, "rate_limited", "too many model calls at once")
 		return
 	}
-	s.sampleBusy[key]++
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if s.sampleBusy[key]--; s.sampleBusy[key] <= 0 {
-			delete(s.sampleBusy, key) // else every user who ever sampled keeps an entry
-		}
-		s.mu.Unlock()
-	}()
+	defer leave()
 
 	tier := req.ModelTier
 	if tier == "" || tier == "inherit" {

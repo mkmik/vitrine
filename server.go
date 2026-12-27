@@ -32,13 +32,16 @@ type Server struct {
 	trustNets []netip.Prefix // VITRINE_TRUSTED_PROXIES
 	trustAny  bool
 
+	fileKeys *fileKeys
+
+	formMu   sync.Mutex // one upload with files at a time is in memory (apiUpload)
 	anchorMu sync.Mutex // one thread at a time goes into a page (anchorHTML)
 
 	mu          sync.Mutex
 	mcpSessions map[string]*mcpSession
 	uploads     map[string]*pendingUpload // by token hash
 	limiters    map[string]*bucket
-	sampleBusy  map[string]int
+	busy        map[string]int // what enter counts
 
 	live liveDocs
 }
@@ -51,7 +54,14 @@ func newServer(cfg *Config, st *Store) (*Server, error) {
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 30 * 24 * time.Hour
 	}
-	s := &Server{cfg: cfg, st: st, base: b, mcpSessions: map[string]*mcpSession{}, uploads: map[string]*pendingUpload{}, limiters: map[string]*bucket{}, sampleBusy: map[string]int{}}
+	s := &Server{cfg: cfg, st: st, base: b, mcpSessions: map[string]*mcpSession{}, uploads: map[string]*pendingUpload{}, limiters: map[string]*bucket{}, busy: map[string]int{}}
+	sec, err := st.secret("files")
+	if err != nil {
+		return nil, err
+	}
+	if s.fileKeys, err = newFileKeys(sec); err != nil {
+		return nil, err
+	}
 	st.requireSignIn, st.noPublic = cfg.RequireSignIn, cfg.NoPublicSharing
 	s.hub = newHub(s)
 	s.live.docs, s.live.loading = map[string]*liveDoc{}, map[string]chan struct{}{}
@@ -110,6 +120,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /a/{id}/source", s.handleSource)
 	mux.HandleFunc("GET /a/{id}/source/v/{n}", s.handleSource)
 	mux.HandleFunc("GET /c/{id}/{n}", s.handleFrame)
+	mux.HandleFunc("GET /c/{id}/{n}/{key}/{path...}", s.handleFile)
 	mux.HandleFunc("GET /c/embed", s.handleEmbed)
 	mux.HandleFunc("GET /a/{id}/thumb", s.handleThumb)
 
@@ -229,8 +240,8 @@ func gzipMW(h http.Handler) http.Handler {
 			return
 		}
 		g := &gzipWriter{ResponseWriter: w}
-		defer g.close()
 		h.ServeHTTP(g, r)
+		g.close() // not after a panic: what was cut short must not end well (handleFile)
 	})
 }
 
@@ -259,7 +270,7 @@ func acceptsGzip(ae string) bool {
 const gzipMin = 1024
 
 // gzipWriter holds back the status and the first gzipMin bytes, then
-// compresses a 200 with a text body that reached gzipMin; anything else
+// compresses a 200 with a text (or wasm) body that reached gzipMin; anything else
 // passes through unchanged.
 type gzipWriter struct {
 	http.ResponseWriter
@@ -303,7 +314,7 @@ func (g *gzipWriter) send(big bool) error {
 	}
 	ct := h.Get("Content-Type")
 	if big && g.code == http.StatusOK && h.Get("Content-Encoding") == "" && !strings.HasPrefix(ct, "text/event-stream") &&
-		(strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "javascript") || strings.HasPrefix(ct, "image/svg")) {
+		(strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "javascript") || strings.HasPrefix(ct, "image/svg") || ct == "application/wasm") {
 		h.Del("Content-Length")
 		h.Set("Content-Encoding", "gzip")
 		g.gz = gzipPool.Get().(*gzip.Writer)
@@ -369,7 +380,12 @@ func (s *Server) logMW(h http.Handler) http.Handler {
 		h.ServeHTTP(rec, r)
 		observeHTTP(r, rec.code, time.Since(start))
 		if r.URL.Path != "/healthz" && !strings.HasPrefix(r.URL.Path, "/static/") {
-			log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.code, time.Since(start).Round(time.Millisecond))
+			p := r.URL.Path
+			if sg := strings.Split(p, "/"); len(sg) > 4 && sg[1] == "c" { // a key opens files (files.go): not for the log
+				sg[4] = "-"
+				p = strings.Join(sg, "/")
+			}
+			log.Printf("%s %s %d %s", r.Method, p, rec.code, time.Since(start).Round(time.Millisecond))
 		}
 	})
 }
@@ -558,6 +574,23 @@ func (s *Server) allowN(key string, rate, burst, n float64) bool {
 	}
 	b.tokens -= n
 	return true
+}
+
+// enter counts one more of key in, unless there are n already. leave ends it.
+func (s *Server) enter(key string, n int) (leave func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busy[key] >= n {
+		return nil, false
+	}
+	s.busy[key]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.busy[key]--; s.busy[key] <= 0 {
+			delete(s.busy, key) // else everyone who was ever in keeps an entry
+		}
+	}, true
 }
 
 // ---- helpers ----

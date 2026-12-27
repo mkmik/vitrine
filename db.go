@@ -335,6 +335,28 @@ CREATE TABLE flows (
 );
 ALTER TABLE comments ADD COLUMN flow TEXT COLLATE "C" NOT NULL DEFAULT '';
 `,
+	// 11: files next to html pages (files.go)
+	`
+CREATE TABLE files (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  version INTEGER NOT NULL, -- of the page: this is the whole list from it on
+  path TEXT COLLATE "C" NOT NULL,
+  hash TEXT COLLATE "C" NOT NULL,
+  size INTEGER NOT NULL,
+  PRIMARY KEY (artifact_id, version, path)
+);
+CREATE TABLE blobs (
+  artifact_id TEXT COLLATE "C" NOT NULL,
+  hash TEXT COLLATE "C" NOT NULL,
+  seq INTEGER NOT NULL, -- the bytes in pieces: 0, 1, …
+  data BYTEA NOT NULL,
+  PRIMARY KEY (artifact_id, hash, seq)
+);
+CREATE TABLE secrets (
+  name TEXT COLLATE "C" PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`,
 }
 
 const pgLockKey = 0x76697472696e65 // "vitrine"

@@ -111,8 +111,13 @@ func contentHeaders(h http.Header, csp string) {
 	h.Set("Referrer-Policy", "no-referrer")
 }
 
-func (s *Server) contentCSP(frameAncestors string) string {
-	cdn := strings.Join(s.cfg.CDNs, " ")
+// contentCSP is the policy of a page's frame. files: the path its own files
+// are under (filesPath), or "".
+func (s *Server) contentCSP(frameAncestors, files string) string {
+	if files != "" {
+		files = s.cfg.BaseURL + files
+	}
+	cdn := strings.TrimSpace(strings.Join(s.cfg.CDNs, " ") + " " + files)
 	return strings.Join([]string{
 		// no popups (links go through the shell), no alert/confirm/prompt
 		"sandbox allow-scripts allow-forms allow-downloads",
@@ -121,7 +126,7 @@ func (s *Server) contentCSP(frameAncestors string) string {
 		"style-src 'unsafe-inline' blob: data: " + cdn,
 		"font-src data: blob: " + cdn,
 		"img-src data: blob: " + cdn,
-		"media-src data: blob:",
+		"media-src data: blob: " + files,
 		"connect-src " + cdn,
 		"worker-src blob:",
 		"child-src 'none'",
@@ -133,7 +138,18 @@ func (s *Server) contentCSP(frameAncestors string) string {
 	}, "; ")
 }
 
-func (s *Server) shellCSP() string {
+// ownSrc is a path of this server as a CSP source. Opened at another address
+// (localhost, a port-forward) or at an IPv6 one, which CSP can't name, it is
+// the whole host: what files.go refuses by itself (handleFile) is all that then
+// keeps people's files out of vitrine's own pages.
+func (s *Server) ownSrc(r *http.Request, path string) string {
+	if !strings.EqualFold(r.Host, s.base.Host) || strings.HasPrefix(r.Host, "[") {
+		return "'self'"
+	}
+	return s.base.Host + path // without a scheme: the page's own, or https
+}
+
+func (s *Server) shellCSP(r *http.Request) string {
 	ws := "wss://" + s.base.Host
 	if s.base.Scheme == "http" {
 		ws = "ws://" + s.base.Host
@@ -141,15 +157,17 @@ func (s *Server) shellCSP() string {
 	// frame-src limits the artifact frame to /c/: browsers apply the parent's
 	// frame-src to the frame's own navigations too, so a page cannot take its
 	// frame to another site (leaking data in the URL) or to a vitrine page.
-	return "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://gravatar.com; connect-src 'self' " + ws +
+	// Not 'self' for scripts: people's files are on this host too (files.go).
+	static := s.ownSrc(r, "/static/")
+	return "default-src 'self'; script-src " + static + " " + s.ownSrc(r, "/speculationrules") + "; worker-src " + s.ownSrc(r, "/sw.js") + "; style-src " + static + "; img-src 'self' data: blob: https://gravatar.com; connect-src 'self' " + ws +
 		"; frame-src " + s.cfg.BaseURL + "/c/; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 }
 
-func (s *Server) securityHeaders(w http.ResponseWriter) {
+func (s *Server) securityHeaders(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	h.Set("Content-Security-Policy", s.shellCSP())
+	h.Set("Content-Security-Policy", s.shellCSP(r))
 	h.Set("X-Frame-Options", "DENY")
 }
 
@@ -169,7 +187,7 @@ func (s *Server) page(name string) http.HandlerFunc {
 		if u := s.userOf(r); u != nil && r.URL.Path == "/" {
 			extra = map[string]any{"initial": s.firstScreen(w, r, u)}
 		}
-		s.renderPage(w, name, s.bootFor(r, extra))
+		s.renderPage(w, r, name, s.bootFor(r, extra))
 	}
 }
 
@@ -193,7 +211,7 @@ var (
 	}()
 )
 
-func (s *Server) renderPage(w http.ResponseWriter, name string, boot map[string]any) {
+func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string, boot map[string]any) {
 	tmplMu.Lock()
 	t, ok := pageTmpl[name]
 	if !ok {
@@ -203,10 +221,10 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, boot map[string]
 	}
 	tmplMu.Unlock()
 	bj, _ := json.Marshal(boot)
-	s.securityHeaders(w)
+	s.securityHeaders(w, r)
 	if boot["frameable"] == true { // the raw wrapper may be embedded anywhere
 		w.Header().Del("X-Frame-Options")
-		w.Header().Set("Content-Security-Policy", strings.Replace(s.shellCSP(), "frame-ancestors 'none'", "frame-ancestors *", 1))
+		w.Header().Set("Content-Security-Policy", strings.Replace(s.shellCSP(r), "frame-ancestors 'none'", "frame-ancestors *", 1))
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -272,7 +290,7 @@ func (s *Server) resolveView(a *Artifact, acc Access, n int) (shown int, follow 
 }
 
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
-	s.securityHeaders(w)
+	s.securityHeaders(w, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(404)
 	signin := ""
@@ -330,7 +348,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		tags, _ := s.st.pageTags(a.ID, shown)
 		flows = tags.flows
 	}
-	s.renderPage(w, "shell.html", s.bootFor(r, map[string]any{
+	s.renderPage(w, r, "shell.html", s.bootFor(r, map[string]any{
 		"title": a.Title, "artifact": map[string]any{
 			"id": a.ID, "title": a.Title, "description": a.Description, "head": a.Head, "shown": shown, "follow": follow, "flows": flows,
 			"pinned": acc.Pinned, "level": levelName(acc.Level), "caps": a.Caps().Names, "url": s.artifactURL(a.ID), "kind": a.Kind,
@@ -340,7 +358,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, n int, html, mode, ancestors string, y int) {
+func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, n int, html, mode, ancestors, files string, y int) {
 	h := w.Header()
 	if isDoc(a.Kind) {
 		nonce := randToken("")[:22]
@@ -355,19 +373,24 @@ func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, n int, html, m
 	} else if flows != "" {
 		js += "</script><script>" + flows
 	}
-	contentHeaders(h, s.contentCSP(ancestors))
+	contentHeaders(h, s.contentCSP(ancestors, files))
 	if mode == "frame" { // for comments on its elements (htmlanchor.go)
 		html = tagElements(html)
 	}
 	w.Write([]byte(injectRuntime(html, js)))
 }
 
-// handleFrame serves a version for the shell's sandboxed iframe.
+// handleFrame serves a version for the shell's sandboxed iframe: at
+// /c/<id>/<n>, from where a page with files goes on to their folder (files.go).
 func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
+	n := pathInt(r, "n")
+	if r.PathValue("key") != "" { // in the folder, n is the files' version
+		n, _ = strconv.Atoi(r.URL.Query().Get("v"))
+	}
 	// Only ever inside a frame: the parent's CSP is what keeps a page from
 	// navigating itself to another site. Opened directly, go to the viewer.
 	if r.Header.Get("Sec-Fetch-Dest") == "document" {
-		http.Redirect(w, r, "/a/"+r.PathValue("id")+"/v/"+r.PathValue("n"), http.StatusFound)
+		http.Redirect(w, r, "/a/"+r.PathValue("id")+"/v/"+strconv.Itoa(n), http.StatusFound)
 		return
 	}
 	a, err := s.st.artifact(r.PathValue("id"))
@@ -376,7 +399,6 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acc := s.st.accessFor(a, s.userOf(r))
-	n := pathInt(r, "n")
 	shown, _, ok := s.resolveView(a, acc, n)
 	if !ok && acc.Level > lvNone && acc.Pinned == 0 && n > 0 && n < a.Head {
 		// their shell came with version n, and people typed in the page's texts
@@ -390,6 +412,18 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	files, err := s.filesPath(r, a, shown)
+	if err != nil {
+		unavailable(w, err)
+		return
+	}
+	if files != "" && r.URL.Path != files {
+		q := r.URL.Query()
+		q.Set("v", strconv.Itoa(n)) // as asked: pick.js tells the viewer which one it is
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, files+"?"+q.Encode(), http.StatusFound)
 		return
 	}
 	mode := "frame"
@@ -436,7 +470,7 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", cc)
-	s.serveContent(w, a, shown, html, mode, "'self'", y)
+	s.serveContent(w, a, shown, html, mode, "'self'", files, y)
 }
 
 // frameKey changes whenever a version's frame bytes could: on a restart (new
@@ -465,7 +499,7 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	// The bare page is still framed: a top-level page could navigate itself
 	// anywhere, a framed one is held to /c/ by this wrapper's CSP.
-	s.renderPage(w, "raw.html", map[string]any{"title": a.Title, "frameable": true,
+	s.renderPage(w, r, "raw.html", map[string]any{"title": a.Title, "frameable": true,
 		"src": "/c/" + a.ID + "/" + strconv.Itoa(shown) + "?raw=1&k=" + frameKey(a)})
 }
 
@@ -768,7 +802,7 @@ func (s *Server) apiDuplicate(w http.ResponseWriter, r *http.Request) {
 	if a.Kind == kindLive && strings.TrimSpace(html) == "" {
 		html = sep + "\n" // an empty live document: one empty paragraph
 	}
-	na, _, err := s.opCreatePage(&Principal{User: ss.User, Label: "user:" + ss.User.Email}, a.Kind, "Copy of "+a.Title, a.Description, html, texts, a.Capabilities)
+	na, _, err := s.opCreatePage(&Principal{User: ss.User, Label: "user:" + ss.User.Email}, a.Kind, "Copy of "+a.Title, a.Description, html, texts, a.Capabilities, copyFiles(a.ID, n))
 	if err != nil {
 		code := 400
 		if oe, ok := err.(*opError); ok && oe.Code == "not_permitted" {
@@ -1103,6 +1137,6 @@ func (s *Server) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	contentHeaders(w.Header(), strings.Replace(s.contentCSP("*"), "; frame-ancestors *", "", 1))
+	contentHeaders(w.Header(), strings.Replace(s.contentCSP("*", ""), "; frame-ancestors *", "", 1))
 	w.Write([]byte(embedPage()))
 }

@@ -199,6 +199,26 @@ CREATE TABLE IF NOT EXISTS flows (
   data BLOB NOT NULL,
   PRIMARY KEY (artifact_id, flow, version)
 );
+-- the files next to a page: the whole list, from this version of it on (files.go)
+CREATE TABLE IF NOT EXISTS files (
+  artifact_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  PRIMARY KEY (artifact_id, version, path)
+);
+CREATE TABLE IF NOT EXISTS blobs (
+  artifact_id TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  seq INTEGER NOT NULL, -- the bytes in pieces: 0, 1, …
+  data BLOB NOT NULL,
+  PRIMARY KEY (artifact_id, hash, seq)
+);
+CREATE TABLE IF NOT EXISTS secrets (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 -- live documents, and flows ("<artifact id>/<flow>"): every operation in order, and snapshots to start from (live.go)
 CREATE TABLE IF NOT EXISTS live_ops (
   artifact_id TEXT NOT NULL,
@@ -421,6 +441,7 @@ func (s *Store) userByEmail(email string) (*User, error) {
 type Session struct {
 	User *User
 	CSRF string
+	Hash string // of its token
 }
 
 func (s *Store) createSession(userID string, ttl time.Duration) (token, csrf string, err error) {
@@ -431,10 +452,12 @@ func (s *Store) createSession(userID string, ttl time.Duration) (token, csrf str
 	return
 }
 
-func (s *Store) session(token string) (*Session, error) {
+func (s *Store) session(token string) (*Session, error) { return s.sessionByHash(hashToken(token)) }
+
+func (s *Store) sessionByHash(hash string) (*Session, error) {
 	var uid, csrf string
 	var exp int64
-	err := s.db.QueryRow(`SELECT user_id, csrf, expires_at FROM sessions WHERE token_hash=?`, hashToken(token)).Scan(&uid, &csrf, &exp)
+	err := s.db.QueryRow(`SELECT user_id, csrf, expires_at FROM sessions WHERE token_hash=?`, hash).Scan(&uid, &csrf, &exp)
 	if err == sql.ErrNoRows || err == nil && exp < now() {
 		return nil, errNotFound
 	}
@@ -445,7 +468,7 @@ func (s *Store) session(token string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Session{User: u, CSRF: csrf}, nil
+	return &Session{User: u, CSRF: csrf, Hash: hash}, nil
 }
 
 func (s *Store) deleteSession(token string) {
@@ -623,7 +646,8 @@ func (s *Store) createArtifact(ownerID, kind, title, desc, html string, caps jso
 }
 
 // createPage is createArtifact with the first words of the page's flows (flows.go).
-func (s *Store) createPage(ownerID, kind, title, desc, html string, texts map[string]string, caps json.RawMessage, author string) (*Artifact, error) {
+// with: what else to store, or nothing is.
+func (s *Store) createPage(ownerID, kind, title, desc, html string, texts map[string]string, caps json.RawMessage, author string, with ...func(*Tx, *Artifact) error) (*Artifact, error) {
 	if len(caps) == 0 {
 		caps = json.RawMessage(`{}`)
 	}
@@ -649,6 +673,11 @@ func (s *Store) createPage(ownerID, kind, title, desc, html string, texts map[st
 			return nil, err
 		}
 	}
+	for _, f := range with {
+		if err := f(tx, a); err != nil {
+			return nil, err
+		}
+	}
 	body, err := searchText(tx, a, html)
 	if err != nil {
 		return nil, err
@@ -671,7 +700,7 @@ const anyBase = -1
 // writePage is writeVersion for a page with flows (flows.go): texts are the
 // new words of those that changed, and html is nil when only words did.
 // with: what else to store, or nothing is.
-func (s *Store) writePage(id string, base int, html *string, texts map[string]string, title, desc *string, author, note string, with ...func(*Tx) error) (*Artifact, error) {
+func (s *Store) writePage(id string, base int, html *string, texts map[string]string, title, desc *string, author, note string, with ...func(*Tx, *Artifact) error) (*Artifact, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -727,7 +756,7 @@ func (s *Store) writePage(id string, base int, html *string, texts map[string]st
 		}
 	}
 	for _, f := range with {
-		if err := f(tx); err != nil {
+		if err := f(tx, a); err != nil {
 			return nil, err
 		}
 	}
@@ -829,7 +858,7 @@ func (s *Store) deleteArtifact(id string) error {
 	for _, q := range []string{`DELETE FROM artifacts WHERE id=?`, `DELETE FROM versions WHERE artifact_id=?`, `DELETE FROM artifacts_fts WHERE id=?`,
 		`DELETE FROM grants WHERE artifact_id=?`, `DELETE FROM docs WHERE artifact_id=?`, `DELETE FROM thumbs WHERE artifact_id=?`, `DELETE FROM folder_items WHERE artifact_id=?`,
 		`DELETE FROM stars WHERE artifact_id=?`, `DELETE FROM comments WHERE artifact_id=?`, `DELETE FROM deltas WHERE artifact_id=?`,
-		`DELETE FROM flows WHERE artifact_id=?`, `DELETE FROM access_requests WHERE artifact_id=?`} {
+		`DELETE FROM flows WHERE artifact_id=?`, `DELETE FROM files WHERE artifact_id=?`, `DELETE FROM blobs WHERE artifact_id=?`, `DELETE FROM access_requests WHERE artifact_id=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}

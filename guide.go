@@ -9,7 +9,7 @@ import (
 func guideShort(cfg *Config) string {
 	return `Quick rules for vitrine artifacts (call guide for details):
 - Writing people read (explainers, design docs, specs, plans, reports): a live document, markdown with live: true, with ` + "```embed" + ` blocks for interactive parts (guide topic live). Markdown without live only hosts markdown made elsewhere. Everything below is for html pages.
-- One self-contained HTML file. Inline your CSS/JS; libraries only from: ` + strings.Join(cfg.CDNs, " ") + `. No other network (no fetch to APIs), no cookies, no localStorage for anything shared.
+- One self-contained HTML file. Inline your CSS/JS; libraries only from: ` + strings.Join(cfg.CDNs, " ") + `. Images, data, wasm and big scripts can be files next to the page, loaded by relative path (upload with files; guide topic page). No other network (no fetch to APIs), no cookies, no localStorage for anything shared.
 - Mobile first: viewport meta, fluid layout, no sideways scroll, 44px tap targets, no hover-only controls, 16px inputs.
 - Iterate with edit (exact find-and-replace) or rewrite, passing base_version = the head you last saw. Open views reload by themselves.
 - Optional runtime, same API as Claude artifacts: const db = await claude.use("db") (also "room", "sample", "user"); each resolves null when unavailable, so render without it first. Declare what you use with create's capabilities or declare.
@@ -26,7 +26,7 @@ var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db"
 func guideText(topic string, cfg *Config) string {
 	sections := map[string]string{
 		"overview": guideOverview,
-		"page":     fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  ")),
+		"page":     fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  "), cfg.MaxFilesBytes>>20),
 		"db":       guideDB,
 		"room":     guideRoom,
 		"sample":   guideSample,
@@ -62,15 +62,15 @@ An artifact has a stable id and link (https://<host>/a/<id>), a linear version h
 
 Tools:
 - create(title, html | markdown, live?, flows?, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
-- read(id or url, version?, flow?) -> kind, current content (HTML or markdown text) + head version. Always read before editing an artifact you did not just write.
+- read(id or url, version?, flow?, path?) -> kind, current content (HTML or markdown text) + head version; for a page with files, their list, or with path a text one. Always read before editing an artifact you did not just write.
 - update(id, ops, flow?) -> changes a live document, or a live text of a page (flow), while people type (topics live, flows).
-- edit(id, base_version, edits[{old_text,new_text}]) -> each old_text must match exactly once; all-or-nothing. Not for live documents.
+- edit(id, base_version, edits[{old_text,new_text}], path?) -> each old_text must match exactly once; all-or-nothing. path: in that text file of a page. Not for live documents.
 - rewrite(id, base_version, html | markdown) -> whole new content, same kind as before. For a live document base_version is the rev of your read.
-- upload(kind, title?, description?, capabilities? | id, base_version, title?, description?) -> a curl command that sends a file on disk as a new artifact, or as the new content of one. Use it instead of create or rewrite when the content is already a file, or is large, and you have a shell. The command works once, within 10 minutes.
+- upload(kind, title?, description?, capabilities? | id, base_version, title?, description?) -> a curl command that sends a file on disk as a new artifact, or as the new content of one. Use it instead of create or rewrite when the content is already a file, or is large, and you have a shell. The command works once, within 10 minutes. With files (and remove) it sends an html page together with the files next to it (topic page).
 - If base_version is not the head (the rev, for a live document), the write is refused with the current one: read again, re-apply, retry.
 - list / search / history / restore / share / declare / db_get / db_query / db_write / delete.
 
-Viewing: people open the link in a shell that runs the page in a sandboxed iframe and reloads it when a new version lands (or shows a "new version" badge if they turned auto-refresh off). /a/<id>/raw is the bare page (no runtime: every claude.use() resolves null there). /a/<id>/source is the stored text (add ?download=1 to save it).
+Viewing: people open the link in a shell that runs the page in a sandboxed iframe and reloads it when a new version lands (or shows a "new version" badge if they turned auto-refresh off). /a/<id>/raw is the bare page (no runtime: every claude.use() resolves null there). /a/<id>/source is the stored text (add ?download=1 to save it), without the page's files.
 
 Sharing levels: view (sees the head or a pinned version), interact (also writes shared storage; on a document, comments), edit (changes the HTML, sees history), owner. Grants go to a person (email), all signed-in users (listed for them, or only for those with the link), or the public (view/interact only; a server can turn public sharing off). New artifacts are private.
 
@@ -78,9 +78,12 @@ Runtime: pages may call await claude.use("db" | "room" | "sample" | "user"), the
 
 const guidePage = `# Page rules
 
-- One HTML file, everything inline. Scripts, styles and fonts load ONLY from:
+- One HTML file, with everything inline or in files next to it (below). Scripts, styles and fonts load ONLY from there, from:
   %s
-  plus data: and blob: URLs. fetch/XHR/WebSocket to anything else is blocked. Images: data:/blob: or the CDNs above.
+  and from data: and blob: URLs. fetch/XHR/WebSocket to anything else is blocked. Images: the page's files, data:/blob: or the CDNs above.
+- Files next to the page: scripts, styles, images, fonts, media, wasm, data; at most 256, together %d MB. Use them for what is binary, big (a dataset over ~100 KB) or already on disk; keep the rest inline. Send them with upload(kind "html", title, files ["index.html", "js/app.js", "data/rows.csv"]) and run the command it gives: index.html is the page, the others are what it loads.
+  The page names them by relative path, without a leading slash: <script src="js/app.js">, <script type="module"> with imports of ./x.js, <img src="img/a.png">, url(...) in a stylesheet, fetch("data/rows.csv"), WebAssembly.instantiateStreaming(fetch("lib.wasm")). A link to one saves it. A worker can't start from a file directly: fetch its text and make a blob: URL of it. Another .html file does not open as a page.
+  Files belong to the page's versions (restore and duplicate bring them along). A new version keeps those it doesn't name: upload(id, base_version, files ["js/app.js"]) replaces or adds that one and leaves the rest and the HTML; remove ["old.png"] takes away. edit and read with path work on a text one.
 - The page runs in a sandboxed iframe with an opaque origin: no cookies, no access to the parent; localStorage/sessionStorage may throw or be empty, so wrap them in try/catch and never use them for shared state.
 - Allowed: scripts, forms (handle submit in script with preventDefault(); nothing is sent to a server), downloads of blob: and data: URLs the page made (<a download>; Chrome and Edge only: Firefox and Safari block them in the sandbox, so offer the text to copy too), workers from blob: URLs. ES modules from esm.sh or jsdelivr work with <script type="module">.
 - Not available: alert/confirm/prompt (they return at once: build dialogs into the page), iframes/object/embed (removed when inserted), WebRTC, declarative shadow DOM (shadowrootmode, shadowrootclonable, shadowrootserializable and shadowrootdelegatesfocus become shadowroot_mode... wherever they appear in the page, so <template shadowrootmode> stays a plain template: call attachShadow instead; to show the word as text, write &#115;hadowrootmode), streaming HTML methods (streamAppendHTMLUnsafe...), <link rel=preconnect|dns-prefetch|prefetch>.

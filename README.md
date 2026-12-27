@@ -3,10 +3,11 @@
 # vitrine
 
 Self-hosted artifact server. Agents create, read and iterate on live
-documents (edited together, with interactive HTML embeds), single-file HTML
-pages and markdown documents over MCP. People open a stable link that
-live reloads, can be shared, keeps history, and gives pages a runtime
-compatible with Claude artifacts (`await claude.use("db" | "room" | "sample" | "user")`).
+documents (edited together, with interactive HTML embeds), HTML pages (with
+scripts, images, data or wasm next to them) and markdown documents over MCP.
+People open a stable link that live reloads, can be shared, keeps history, and
+gives pages a runtime compatible with Claude artifacts
+(`await claude.use("db" | "room" | "sample" | "user")`).
 
 One Go binary, one SQLite file (or Postgres).
 

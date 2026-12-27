@@ -19,7 +19,8 @@
 | `live_ops.go` | an agent's `update` steps as operations |
 | `ai.go` | `sample` proxy to an Anthropic Messages gateway (exe.dev LLM integration) |
 | `mcp.go` | MCP server (streamable HTTP, JSON responses) + the same tools at `/api/v1/tools/<name>` |
-| `upload.go` | the `upload` tool: a one-time curl command whose file becomes the content of a `create` or `rewrite` |
+| `upload.go` | the `upload` tool: a one-time curl command whose file becomes the content of a `create` or `rewrite`, or which sends a page with its files |
+| `files.go` | the files next to an HTML page: storing them with its versions, and serving them to the sandboxed page |
 | `oauth.go` | OAuth 2.1 authorization server for MCP clients (RFC 9728/8414/7591, PKCE, rotating refresh) |
 | `db.go` | the two SQL dialects: `?` rebinding for Postgres, row locks, unique-violation checks, Postgres migrations under an advisory lock |
 | `migrate.go` | `migrate-store`: copy a whole store between SQLite and Postgres, either way |
@@ -43,13 +44,14 @@
 
 - `/a/<id>` shell (live head, or the viewer's pinned version), `/a/<id>/v/<n>` fixed version,
   `/a/<id>/raw` bare page (no runtime), `/c/<id>/<n>` frame content (sandboxed, opaque origin; `?vy=<px>` opens it scrolled down),
+  `/c/<id>/<m>/<key>/` the same for a page with files, which `/c/<id>/<n>` redirects to, and `/c/<id>/<m>/<key>/<path>` a file: m is the version the files are from, the key stands for the viewer's session (`files.go`),
   `/c/embed` the frame a live document's embed runs in (see `docs/live.md`),
   `/a/<id>/thumb` uploaded thumbnail image
 - `/?folder=<id>` one of the viewer's folders; `/api/folders` lists, creates, renames, deletes them, `/api/artifacts/<id>/folder` files an artifact
 - `/a/<id>/source` the stored text (`?flow=<name>`: the words of that live text of a page, as markdown; `?download=1` as a file)
 - `/api/artifacts/<id>/comments` lists a document's comments (`?v=<n>`: placed in version n), adds one; `/comments/<cid>` resolves or reopens a thread, or changes a comment's words (POST), or deletes one
 - `/api/artifacts/<id>/access-request` asks the owner for access; `/api/access-requests` lists the asks for the caller's artifacts, `/api/artifacts/<id>/access-requests/<uid>` allows (`level`) or denies (`none`) one
-- `/api/v1/upload` takes the file of an `upload` tool call, with the one-time token from that call
+- `/api/v1/upload` takes the file of an `upload` tool call, with the one-time token from that call; for a page with files, a form with one field for each, named by its path
 - `/mcp` MCP; `/.well-known/oauth-*`, `/oauth/*` OAuth for MCP clients
 - `/` index + search, `/settings` connect agents and personal tokens
 

@@ -6,6 +6,7 @@ package main
 // a server where the tests may create and drop databases).
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -657,6 +658,8 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	src.setThumb(a.ID, 0, "image/png", []byte("\x89PNG\x00\xff"))
 	fo, _ := src.createFolder(u.ID, "Sea")
 	src.fileArtifact(u.ID, a.ID, fo.ID)
+	_, err := src.writePage(a.ID, 2, new("<p>walrus v2</p>"), nil, nil, nil, "x", "", (&Server{cfg: &Config{MaxFilesBytes: 100}}).putFiles(&fileChange{put: map[string][]byte{"a.bin": {0, 0xff}, "e": nil}}))
+	must(t, err)
 	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "why?", Version: 1, Quote: "narwhal", Start: 4, End: 11}))
 	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "live", Quote: "nar", A: "abcdefgh.0", B: "abcdefgh.2"}))
 
@@ -664,9 +667,16 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	pg, err := openStore(pgURL)
 	must(t, err)
 	defer pg.close()
+	key, err := src.secret("files")
+	must(t, err)
+	_, err = pg.secret("files") // a server was started on it once
+	must(t, err)
 	n, err := migrateStore(src, pg)
 	must(t, err)
-	if n["versions"] != 3 || n["docs"] != 1 || n["tokens"] != 1 || n["comments"] != 2 {
+	if k, err := pg.secret("files"); err != nil || !bytes.Equal(k, key) {
+		t.Fatalf("the key of file URLs after copy: %v", err)
+	}
+	if n["versions"] != 4 || n["docs"] != 1 || n["tokens"] != 1 || n["comments"] != 2 {
 		t.Fatalf("counts: %v", n)
 	}
 	if _, err := migrateStore(src, pg); err == nil {
@@ -691,6 +701,12 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 		}
 		if _, d, _ := st.thumbImage(a.ID); string(d) != "\x89PNG\x00\xff" {
 			t.Fatalf("thumb after copy: %q", d)
+		}
+		if d, _, err := st.fileBytes(a.ID, 3, "a.bin", 99); err != nil || string(d) != "\x00\xff" {
+			t.Fatalf("file after copy: %v %q", err, d)
+		}
+		if d, _, err := st.fileBytes(a.ID, 3, "e", 99); err != nil || len(d) != 0 {
+			t.Fatalf("empty file after copy: %v %q", err, d)
 		}
 		if fs, _ := st.folders(pu); len(fs) != 1 || fs[0].Name != "Sea" || fs[0].Count != 1 {
 			t.Fatalf("folders after copy: %+v", fs)

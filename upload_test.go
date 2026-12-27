@@ -83,6 +83,10 @@ func TestUpload(t *testing.T) {
 			}
 		}
 
+		if c, out := send(ask(p, map[string]any{"kind": "html", "title": "t", "files": []string{}}), "<p>x"); c != 200 {
+			t.Fatalf("an empty list of files: %d %v", c, out)
+		}
+
 		// what is not a page
 		html := map[string]any{"kind": "html", "title": "t"}
 		want("empty", ask(p, html), "", 400, "invalid_argument")

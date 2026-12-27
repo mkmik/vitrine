@@ -81,8 +81,9 @@ func (s *Server) opCreate(p *Principal, kind, title, desc, html string, caps jso
 	return s.opCreatePage(p, kind, title, desc, html, nil, caps)
 }
 
-// opCreatePage is opCreate with the first words of the page's flows (flows.go).
-func (s *Server) opCreatePage(p *Principal, kind, title, desc, html string, texts map[string]string, caps json.RawMessage) (*Artifact, []string, error) {
+// opCreatePage is opCreate with the first words of the page's flows (flows.go),
+// and with what else is stored along with it (createPage).
+func (s *Server) opCreatePage(p *Principal, kind, title, desc, html string, texts map[string]string, caps json.RawMessage, with ...func(*Tx, *Artifact) error) (*Artifact, []string, error) {
 	if !validKind(kind) {
 		return nil, nil, oerr("invalid_argument", "kind must be html, markdown or live")
 	}
@@ -125,7 +126,7 @@ func (s *Server) opCreatePage(p *Principal, kind, title, desc, html string, text
 	} else {
 		caps = nil
 	}
-	a, err := s.st.createPage(p.User.ID, kind, strings.TrimSpace(title), desc, html, texts, caps, p.Label)
+	a, err := s.st.createPage(p.User.ID, kind, strings.TrimSpace(title), desc, html, texts, caps, p.Label, with...)
 	return a, warnings, err
 }
 
@@ -153,7 +154,7 @@ func conflictErr(a *Artifact, base int) error {
 // opRewrite replaces the whole content. kind is the field the caller used
 // (html or markdown); it must match the artifact's kind.
 // A live document's base is its rev, and the rev that says html comes back.
-func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string, title, desc *string) (*Artifact, int, error) {
+func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string, title, desc *string, with ...func(*Tx, *Artifact) error) (*Artifact, int, error) {
 	a, _, err := s.loadForAgent(p, ref, lvEdit)
 	if err != nil {
 		return nil, 0, err
@@ -187,7 +188,7 @@ func (s *Server) opRewrite(p *Principal, ref string, base int, kind, html string
 	if err := s.checkContent(kind, html); err != nil {
 		return nil, 0, err
 	}
-	na, err := s.writeHTML(a, base, html, title, desc, p.Label, "")
+	na, err := s.writeHTML(a, base, html, title, desc, p.Label, "", with...)
 	if err == errConflict {
 		return nil, 0, conflictErr(na, base)
 	}
@@ -234,6 +235,12 @@ func applyEdits(html string, edits []Edit) (string, error) {
 }
 
 func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title *string) (*Artifact, error) {
+	return s.opChange(p, ref, base, func(_ *Artifact, html string) (string, error) { return applyEdits(html, edits) }, title, nil)
+}
+
+// opChange makes a new version from the head's content, which change turns
+// into the new one, with what else is stored along with it (writePage).
+func (s *Server) opChange(p *Principal, ref string, base int, change func(a *Artifact, text string) (string, error), title, desc *string, with ...func(*Tx, *Artifact) error) (*Artifact, error) {
 	a, _, err := s.loadForAgent(p, ref, lvEdit)
 	if err != nil {
 		return nil, err
@@ -260,8 +267,8 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if err != nil {
 		return nil, err
 	}
-	html, err := applyEdits(cur, edits)
-	if oe, ok := err.(*opError); ok && moved && !same {
+	html, err := change(a, cur)
+	if oe, ok := err.(*opError); ok && moved && !same && len(with) == 0 {
 		oe.Msg += fmt.Sprintf(" People commented on elements of the page since version %d, which put data-vitrine-comment attributes into it: the text may be there with one.", base)
 	}
 	if err != nil {
@@ -270,7 +277,7 @@ func (s *Server) opEdit(p *Principal, ref string, base int, edits []Edit, title 
 	if err := s.checkContent(a.Kind, html); err != nil {
 		return nil, err
 	}
-	na, err := s.writeHTML(a, a.Head, html, title, nil, p.Label, "")
+	na, err := s.writeHTML(a, a.Head, html, title, desc, p.Label, "", with...)
 	if err == errConflict {
 		return nil, conflictErr(na, base)
 	}
