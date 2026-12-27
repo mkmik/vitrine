@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,7 +30,7 @@ type filesRig struct {
 func newFilesRig(t *testing.T, st *Store) *filesRig {
 	t.Helper()
 	s, u := liveServer(t, st)
-	s.cfg.MaxFilesBytes = 1 << 20
+	s.cfg.MaxFilesBytes, s.cfg.MaxFilesHistBytes = 1<<20, 1<<30
 	pat, err := st.createPAT(u.ID, "cli")
 	must(t, err)
 	r := httptest.NewRequest("GET", "/", nil)
@@ -199,6 +200,20 @@ func TestFiles(t *testing.T) {
 			t.Fatalf("files version after new html: %d", v)
 		}
 
+		// all versions together have a limit: a file counts again each time it changes, and only then
+		f.s.cfg.MaxFilesHistBytes = 12 // x, y and ten more
+		for i, c := range []struct {
+			parts  fileParts
+			remove []string
+			e      any
+		}{{fileParts{{"x.js", "0123456789"}}, nil, nil}, {fileParts{{"y.js", "1"}}, nil, "too_large"}, {fileParts{{"y.js", "x"}}, nil, nil}, {fileParts{{"index.html", "<p>newer"}}, []string{"y.js"}, nil}} {
+			a, _ := st.artifact(same)
+			if out := f.send(map[string]any{"id": same, "base_version": a.Head, "remove": c.remove}, c.parts); out["error"] != c.e {
+				t.Fatalf("upload %d at the limit of all versions: %v", i, out)
+			}
+		}
+		f.s.cfg.MaxFilesHistBytes = 1 << 30
+
 		// restoring brings the files of then back, and a copy has them
 		if out, _, isErr := call(t, f.s, f.p, "restore", map[string]any{"id": id, "version": 2, "base_version": 5}); isErr {
 			t.Fatalf("restore: %v", out)
@@ -293,7 +308,8 @@ func TestBigFile(t *testing.T) {
 		f.s.cfg.MaxFilesBytes = 4 * blobPiece
 		tmp := t.TempDir() // where it waits while it arrives
 		t.Setenv("TMPDIR", tmp)
-		big := bytes.Repeat([]byte("0123456789abcde\xff"), blobPiece/8) // two pieces
+		big := bytes.Repeat([]byte("0123456789abcde\xff"), blobPiece/8) // two pieces, of which one gets shorter
+		rand.Read(big[blobPiece:])
 		big = append(big, "the end"...)
 		id := f.send(map[string]any{"kind": "html", "title": "Big"}, fileParts{{"index.html", "<p>"}, {"v.mp4", string(big)}})["id"].(string)
 		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
@@ -322,6 +338,20 @@ func TestBigFile(t *testing.T) {
 				t.Fatalf("range %s: %d, %d bytes", c.ask, w.Code, w.Body.Len())
 			}
 		}
+		// what gets shorter is stored so; a store from before that has it as it is
+		stored := func(seq int) (n int) {
+			must(t, st.db.QueryRow(`SELECT LENGTH(data) FROM blobs WHERE artifact_id=? AND seq=?`, cp.ID, seq).Scan(&n))
+			return
+		}
+		if a, b, c := stored(0), stored(1), stored(2); a > blobPiece/100 || b != blobPiece || c != len("the end") {
+			t.Fatalf("stored: %d, %d and %d bytes", a, b, c)
+		}
+		_, err = st.db.Exec(`UPDATE blobs SET data=? WHERE artifact_id=? AND seq=0`, big[:blobPiece], cp.ID)
+		must(t, err)
+		if w := f.get(url, ""); !bytes.Equal(w.Body.Bytes(), big) {
+			t.Fatalf("not gzipped: %d, %d bytes", w.Code, w.Body.Len())
+		}
+
 		// a long text: read shows how it starts, edit changes one of up to a page's size
 		must(t, st.setGrant(id, Grant{Audience: "public", Level: "view"}))
 		long := strings.Repeat("é", maxFileText)

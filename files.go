@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -30,7 +31,7 @@ import (
 // files at each version that changed it, so a version has the list of the
 // newest one up to it (its files version). The bytes are in blobs, once for
 // each content an artifact has had, in pieces: serving a file, or a part of a
-// video, holds one piece in memory.
+// video, holds one piece in memory. A piece that gets smaller is stored gzipped.
 //
 // A page with files is served at /c/<id>/<files version>/<key>/?v=<version>:
 // that makes the relative paths work, and lets the browser keep the files
@@ -145,17 +146,18 @@ func (s *Store) fileBytes(aid string, n int, p string, limit int) (b []byte, siz
 		return nil, 0, err
 	}
 	b = make([]byte, min(f.Size, limit))
-	_, err = (&blob{db: s.db, aid: aid, hash: f.hash}).ReadAt(b, 0)
+	_, err = (&blob{db: s.db, aid: aid, f: f}).ReadAt(b, 0)
 	return b, f.Size, err
 }
 
 // blob reads the bytes of a file, up to its size, from their pieces.
 type blob struct {
-	db        *DB
-	aid, hash string
-	seq       int64 // data is this piece
-	data      []byte
-	err       error
+	db   *DB
+	aid  string
+	f    pageFileInfo
+	seq  int64 // data is this piece
+	data []byte
+	err  error
 }
 
 func (b *blob) ReadAt(p []byte, off int64) (n int, err error) {
@@ -163,8 +165,13 @@ func (b *blob) ReadAt(p []byte, off int64) (n int, err error) {
 		at := off + int64(n)
 		if b.data == nil || b.seq != at/blobPiece {
 			b.seq, b.data = at/blobPiece, nil
-			if b.err = b.db.QueryRow(`SELECT data FROM blobs WHERE artifact_id=? AND hash=? AND seq=?`, b.aid, b.hash, b.seq).Scan(&b.data); b.err != nil {
+			if b.err = b.db.QueryRow(`SELECT data FROM blobs WHERE artifact_id=? AND hash=? AND seq=?`, b.aid, b.f.hash, b.seq).Scan(&b.data); b.err != nil {
 				return n, b.err
+			}
+			if int64(len(b.data)) < min(blobPiece, int64(b.f.Size)-b.seq*blobPiece) { // shorter than the piece is: gzipped (putBlob)
+				if b.data, b.err = gunz(b.data); b.err != nil {
+					return n, b.err
+				}
 			}
 		}
 		c := copy(p[n:], b.data[min(at%blobPiece, int64(len(b.data))):])
@@ -238,9 +245,6 @@ func (s *Server) putFiles(c *fileChange) func(*Tx, *Artifact) error {
 		for _, p := range slices.Sorted(maps.Keys(c.put)) {
 			sum := sha256.Sum256(c.put[p])
 			f := pageFileInfo{Path: p, Size: len(c.put[p]), Type: fileType(p), hash: hex.EncodeToString(sum[:])}
-			if err := putBlob(tx, a.ID, f.hash, c.put[p]); err != nil {
-				return err
-			}
 			if i := slices.IndexFunc(fs, func(f pageFileInfo) bool { return f.Path == p }); i >= 0 {
 				fs[i] = f
 			} else {
@@ -253,14 +257,39 @@ func (s *Server) putFiles(c *fileChange) func(*Tx, *Artifact) error {
 		if slices.Equal(fs, was) {
 			return nil // the files keep their URLs, and the browsers what they have
 		}
-		return writeFiles(tx, a.ID, a.Head, fs)
+		if err := writeFiles(tx, a.ID, a.Head, fs); err != nil || len(c.put) == 0 {
+			return err
+		}
+		var all int
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM (SELECT DISTINCT hash, size FROM files WHERE artifact_id=?) AS f`, a.ID).Scan(&all); err != nil {
+			return err
+		}
+		if all > s.cfg.MaxFilesHistBytes {
+			return oerr("too_large", "the files of all versions of this page would be %d bytes together; the limit is %d. Old versions keep theirs, so go on with a new page that has only the files of now: create it, or ask the user to duplicate this one (in the menu of its title)", all, s.cfg.MaxFilesHistBytes)
+		}
+		for _, f := range fs {
+			if b, ok := c.put[f.Path]; ok {
+				if err := putBlob(tx, a.ID, f.hash, b); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 }
 
+// putBlob stores data, unless the artifact has it. Pieces that gzip makes
+// shorter are stored so: their length says it (blob.ReadAt).
 func putBlob(tx *Tx, aid, hash string, data []byte) error {
+	if err := tx.QueryRow(`SELECT hash FROM blobs WHERE artifact_id=? AND hash=? LIMIT 1`, aid, hash).Scan(new(string)); err != sql.ErrNoRows {
+		return err
+	}
 	seq := 0
 	for b := range slices.Chunk(data, blobPiece) {
-		if _, err := tx.Exec(`INSERT INTO blobs(artifact_id, hash, seq, data) VALUES(?,?,?,?) ON CONFLICT(artifact_id, hash, seq) DO NOTHING`, aid, hash, seq, b); err != nil {
+		if z := gzLevel(b, gzip.DefaultCompression); len(z) < len(b) { // (the best level takes 8 times as long, for 1% less)
+			b = z
+		}
+		if _, err := tx.Exec(`INSERT INTO blobs(artifact_id, hash, seq, data) VALUES(?,?,?,?)`, aid, hash, seq, b); err != nil {
 			return err
 		}
 		seq++
@@ -463,7 +492,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer") // the URL has the key
 	h.Set("ETag", `"`+f.hash[:24]+`"`)      // (the list of files at m never changes: nor does what this URL gives)
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
-	b := &blob{db: s.st.db, aid: id, hash: f.hash}
+	b := &blob{db: s.st.db, aid: id, f: f}
 	http.ServeContent(w, r, "", time.Time{}, io.NewSectionReader(b, 0, int64(f.Size)))
 	if b.err != nil { // the headers are out: only a broken connection says that this isn't all, so that nobody keeps it
 		log.Printf("file %s of %s: %v", name, id, b.err)

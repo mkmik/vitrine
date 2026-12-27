@@ -26,7 +26,7 @@ var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db"
 func guideText(topic string, cfg *Config) string {
 	sections := map[string]string{
 		"overview": guideOverview,
-		"page":     fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  "), cfg.MaxFilesBytes>>20),
+		"page":     fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  "), cfg.MaxFilesBytes>>20, cfg.MaxFilesHistBytes>>20),
 		"db":       guideDB,
 		"room":     guideRoom,
 		"sample":   guideSample,
@@ -81,7 +81,7 @@ const guidePage = `# Page rules
 - One HTML file, with everything inline or in files next to it (below). Scripts, styles and fonts load ONLY from there, from:
   %s
   and from data: and blob: URLs. fetch/XHR/WebSocket to anything else is blocked. Images: the page's files, data:/blob: or the CDNs above.
-- Files next to the page: scripts, styles, images, fonts, media, wasm, data; at most 256, together %d MB. Use them for what is binary, big (a dataset over ~100 KB) or already on disk; keep the rest inline. Send them with upload(kind "html", title, files ["index.html", "js/app.js", "data/rows.csv"]) and run the command it gives: index.html is the page, the others are what it loads.
+- Files next to the page: scripts, styles, images, fonts, media, wasm, data; at most 256, together %d MB, and %d MB with those of all older versions, where a file counts again each time it changes: keep what changes often apart from what is big. Use them for what is binary, big (a dataset over ~100 KB) or already on disk; keep the rest inline. Send them with upload(kind "html", title, files ["index.html", "js/app.js", "data/rows.csv"]) and run the command it gives: index.html is the page, the others are what it loads.
   The page names them by relative path, without a leading slash: <script src="js/app.js">, <script type="module"> with imports of ./x.js, <img src="img/a.png">, url(...) in a stylesheet, fetch("data/rows.csv"), WebAssembly.instantiateStreaming(fetch("lib.wasm")). A link to one saves it. A worker can't start from a file directly: fetch its text and make a blob: URL of it. Another .html file does not open as a page.
   Files belong to the page's versions (restore and duplicate bring them along). A new version keeps those it doesn't name: upload(id, base_version, files ["js/app.js"]) replaces or adds that one and leaves the rest and the HTML; remove ["old.png"] takes away. edit and read with path work on a text one.
 - The page runs in a sandboxed iframe with an opaque origin: no cookies, no access to the parent; localStorage/sessionStorage may throw or be empty, so wrap them in try/catch and never use them for shared state.

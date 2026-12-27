@@ -353,9 +353,11 @@ func hashToken(t string) string {
 	return hex.EncodeToString(s[:])
 }
 
-func gz(b []byte) []byte {
+func gz(b []byte) []byte { return gzLevel(b, gzip.BestCompression) }
+
+func gzLevel(b []byte, level int) []byte {
 	var buf bytes.Buffer
-	w, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	w, _ := gzip.NewWriterLevel(&buf, level)
 	w.Write(b)
 	w.Close()
 	return buf.Bytes()

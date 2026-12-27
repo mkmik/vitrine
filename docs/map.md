@@ -32,7 +32,7 @@ flowchart LR
 | Edit (find/replace) and rewrite | ✅ | `base_version` check refuses stale writes |
 | Full-text search | ✅ | FTS5 on SQLite, tsvector on Postgres |
 | Import HTML / markdown files | ✅ | `vitrinectl import` |
-| Files next to a page | ✅ | scripts, images, fonts, data, wasm, loaded by relative path; part of each version. Agents send them with `upload` (`files`, `remove`), and `read` and `edit` text ones (`path`). HTML pages only: a live document can't show an image from a file yet; "Page source" saves the HTML without them |
+| Files next to a page | ✅ | scripts, images, fonts, data, wasm, loaded by relative path; part of each version, stored gzipped where that helps, with a limit per page on what all versions keep. Agents send them with `upload` (`files`, `remove`), and `read` and `edit` text ones (`path`). HTML pages only: a live document can't show an image from a file yet; "Page source" saves the HTML without them |
 | Comments | 🟡 | documents (markdown and live): select text, comment, reply, edit your own, resolve, show resolved and reopen, delete; live for everyone viewing. Threads follow their words through new versions, moves and rewrites by a stored delta per version, never by searching (see `docs/comments.md`). Pages (html): pick an element, as in a browser's inspector; the thread's id goes into the page on that element, and `read` gives agents the open threads (see "Comments on pages" in `docs/comments.md`); no editing your own words there yet. Not in MCP for documents yet |
 | Version compaction | ⬜ | |
 

@@ -658,7 +658,7 @@ func TestMigrateStoreRoundTrip(t *testing.T) {
 	src.setThumb(a.ID, 0, "image/png", []byte("\x89PNG\x00\xff"))
 	fo, _ := src.createFolder(u.ID, "Sea")
 	src.fileArtifact(u.ID, a.ID, fo.ID)
-	_, err := src.writePage(a.ID, 2, new("<p>walrus v2</p>"), nil, nil, nil, "x", "", (&Server{cfg: &Config{MaxFilesBytes: 100}}).putFiles(&fileChange{put: map[string][]byte{"a.bin": {0, 0xff}, "e": nil}}))
+	_, err := src.writePage(a.ID, 2, new("<p>walrus v2</p>"), nil, nil, nil, "x", "", (&Server{cfg: &Config{MaxFilesBytes: 100, MaxFilesHistBytes: 100}}).putFiles(&fileChange{put: map[string][]byte{"a.bin": {0, 0xff}, "e": nil}}))
 	must(t, err)
 	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "why?", Version: 1, Quote: "narwhal", Start: 4, End: 11}))
 	must(t, src.addComment(m.ID, &Comment{AuthorID: u.ID, Body: "live", Quote: "nar", A: "abcdefgh.0", B: "abcdefgh.2"}))
