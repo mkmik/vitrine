@@ -1,4 +1,4 @@
-/* vitrine flows: live text in the boxes of a page (docs/flows.md).
+/* vitrine flows: live text in the boxes of a page (docs/src/internals/flows.md).
 
    <live-text flow="story"></live-text> anywhere in a page is a box. Boxes
    with the same flow name are a chain, in page order: the text fills the

@@ -1,7 +1,7 @@
 package main
 
 // Live documents, the data: one sequence of items, and four operations on it.
-// See docs/live.md for the whole design.
+// See docs/src/internals/live.md for the whole design.
 //
 // The sequence holds characters and block markers. A marker starts a block
 // (a paragraph, a heading, a list item...) and carries its attributes; the

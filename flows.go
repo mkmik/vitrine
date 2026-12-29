@@ -18,7 +18,7 @@ import (
 // and the text itself is stored and edited like a live document (live.go),
 // under the key "<artifact id>/<flow>" (ids have no slash). A page has as
 // many as it names. Several elements with one name are boxes the same text
-// runs through; that is the browser's work (web/flow.js). docs/flows.md has
+// runs through; that is the browser's work (web/flow.js). docs/src/internals/flows.md has
 // the whole picture.
 //
 // A version of a page is its HTML and each flow's words, as markdown. A

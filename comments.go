@@ -20,13 +20,13 @@ import (
 // A thread is pinned to the version it was written on and to its span of that
 // version's markdown. Neither ever changes. To show it on a later version,
 // the span is carried through the deltas between versions (anchor.go), and
-// the markdown is then found on the page (doctext.go). docs/comments.md has
+// the markdown is then found on the page (doctext.go). docs/src/internals/comments.md has
 // the model and what it guarantees.
 //
 // On a live document a thread is pinned to its words' first and last
 // character instead (A, B): characters keep their ids for good, so the
 // thread follows its words as people edit, with no versions involved. The
-// editor places it (web/live.js); docs/live.md has the details.
+// editor places it (web/live.js); docs/src/internals/live-comments.md has the details.
 //
 // Both kinds of document have them: web/comments.js draws them, and the
 // shell carries them between it and this API.
