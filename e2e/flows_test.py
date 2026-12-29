@@ -203,8 +203,9 @@ def run(p, name):
     check(wait_for(lambda: "Offline words." in drawn(ben, "side")), T("it is back when a box is"))
     a = ann.evaluate("""() => { const f = Object.values(document.getElementById('frame').lives || {}); return f.length; }""")
     check(wait_for(lambda: fr(ann).evaluate("[...'ab'].every((_, i) => { const f = Object.values(__flows)[i]; return f.sync.ready; })")), T("and connected"), a)
-    ms = [fr(x).evaluate("Object.fromEntries(Object.entries(__flows).map(([k, f]) => [k, LiveModel.hash(f.sync.local)]))") for x in (ann, ben, eve) if ready(x)]
-    check(len(ms) == 3 and ms[0] == ms[1] == ms[2], T("everybody has the same text in the end"), ms)
+    # eve's page may still be the one before, without the box
+    texts = lambda: [fr(x).evaluate("Object.fromEntries(Object.entries(__flows).map(([k, f]) => [k, LiveModel.hash(f.sync.local)]))") for x in (ann, ben, eve) if ready(x)]
+    check(wait_for(lambda: len(ms := texts()) == 3 and ms[0] == ms[1] == ms[2]), T("everybody has the same text in the end"), texts())
 
     # ---- when things go wrong ----
     aid = tool("create", html=HTML, title="Trouble " + name, flows={"story": STORY, "side": "Beside it."}, capabilities={"db": True})["result"]["id"]
