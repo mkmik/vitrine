@@ -1,0 +1,13 @@
+[book]
+title = "vitrine"
+description = "Self-hosted artifact server for agents and people"
+language = "en"
+
+[build]
+create-missing = false
+
+[output.html]
+site-url = "/vitrine/"
+git-repository-url = "https://github.com/mkmik/vitrine"
+edit-url-template = "https://github.com/mkmik/vitrine/edit/main/docs/{path}"
+additional-js = ["mermaid.js"]

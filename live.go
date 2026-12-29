@@ -2,7 +2,7 @@ package main
 
 // Live documents on the server: the one copy everyone edits, the order of
 // operations (rev), storage, the WebSocket messages browsers use, cursors,
-// and checkpoints into the artifact's ordinary versions. See docs/live.md.
+// and checkpoints into the artifact's ordinary versions. See docs/src/internals/live.md.
 //
 // ponytail: the live copy lives in this process, like rooms. A second
 // replica would refuse to write (revs are unique per artifact) and reload,

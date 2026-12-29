@@ -9,7 +9,7 @@ import (
 
 // A comment is written on some words of one version of a document and read
 // on later ones. This file carries a span of one version's markdown into the
-// next version's. docs/comments.md explains the model; in short:
+// next version's. docs/src/internals/comments.md explains the model; in short:
 //
 // Agents write whole versions (edit, rewrite), so how one version became the
 // next is worked out by a diff (diffSource). That is done once per version and

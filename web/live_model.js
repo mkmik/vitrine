@@ -1,6 +1,6 @@
 /* Live documents, the data, in the browser: the same sequence of items and
    the same four operations as live_model.go, which this file must match
-   exactly (testdata/live_vectors.json checks both). See docs/live.md.
+   exactly (testdata/live_vectors.json checks both). See docs/src/internals/live.md.
 
    A run is {s, c, t, b, m, d}: session, first counter, text (an array of
    characters, null for a marker), marker attributes, marks, deleted. Runs,

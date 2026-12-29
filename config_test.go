@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,5 +50,28 @@ func TestConfigRefuses(t *testing.T) {
 				t.Errorf("%s=%q: got %v", k, v, err)
 			}
 		})
+	}
+}
+
+// The book names every setting and every agent tool.
+func TestDocsComplete(t *testing.T) {
+	settings, err := os.ReadFile("docs/src/running/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := reflect.TypeFor[Config]()
+	for i := range c.NumField() {
+		if env := c.Field(i).Tag.Get("env"); !strings.Contains(string(settings), "| `"+env+"` |") {
+			t.Errorf("docs/src/running/settings.md: %s is missing", env)
+		}
+	}
+	tools, err := os.ReadFile("docs/src/using/tools.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range knownTools {
+		if !strings.Contains(string(tools), "| `"+name+"` |") {
+			t.Errorf("docs/src/using/tools.md: %s is missing", name)
+		}
 	}
 }

@@ -29,7 +29,7 @@
   }
   var $ = function (id) { return document.getElementById(id); };
   var frame = $('frame');
-  // ?embeds=0: a live document with its embeds as code, to fix one that hangs it (docs/live.md)
+  // ?embeds=0: a live document with its embeds as code, to fix one that hangs it (docs/src/internals/live-embeds.md)
   var noEmbeds = /[?&]embeds=0(&|$)/.test(location.search);
   var LV = { none: 0, view: 1, interact: 2, edit: 3, owner: 4 };
   // page: the version whose html the head has: later ones changed only the words in it (flows.go)

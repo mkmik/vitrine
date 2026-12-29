@@ -1,4 +1,4 @@
-"""Live text in a page (docs/flows.md), in the real viewer against the real
+"""Live text in a page (docs/src/internals/flows.md), in the real viewer against the real
    server: writing together, versions, a new layout while someone types, who may
    do what, comments, and what is left when the connection is not there.
    Where the text breaks is flow_engine_test.py's.
