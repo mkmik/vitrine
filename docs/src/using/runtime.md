@@ -116,6 +116,20 @@ Before the first question, the viewer asks the reader for permission. The model 
 This works only if the server's owner has [connected a model](../running/settings.md#ai-in-pages). The questions of all readers
 are paid for by the server's owner, with a limit for each person.
 
+## Hearing the reader
+
+A page that declares `{"microphone": {}}` can use the microphone with the browser's own call:
+
+```js
+const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+```
+
+This has to follow a click or a key press. The viewer asks the reader for permission the first time, for this artifact only, and
+the browser may then ask for the whole site. A page that doesn't declare it is refused.
+
+Chrome doesn't give the microphone to a page in a sandbox. So the viewer around the page records, and passes the sound on. It
+stops when the page stops the track, when another version loads, and when the reader leaves.
+
 ## Names and emails
 
 `user.id()` gives an id that says nothing about the person. The page gets names only if it declares
@@ -124,7 +138,7 @@ are paid for by the server's owner, with a limit for each person.
 ## The complete reference
 
 The `guide` tool has all functions, limits and errors, written for agents. You can read it too. The topics are `db`, `room`,
-`sample`, `user` and `patterns`:
+`sample`, `user`, `microphone` and `patterns`:
 
 ```sh
 curl https://artifacts.example.com/api/v1/tools/guide \

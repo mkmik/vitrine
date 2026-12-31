@@ -97,7 +97,9 @@ func (s *Server) runtimeJS(mode string, y int) string {
 	return "window.__vitrine_cfg=" + string(cfg) + ";\n" + src()
 }
 
-// permissionsPolicy turns off device and sensor access for artifact pages.
+// permissionsPolicy turns off device and sensor access for artifact pages. The
+// microphone too: Chrome refuses it to a sandboxed page whatever this says, so
+// a page that declares it gets the sound from the shell (openMic in shell.js).
 const permissionsPolicy = "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), hid=(), bluetooth=(), " +
 	"midi=(), payment=(), publickey-credentials-get=(), accelerometer=(), gyroscope=(), magnetometer=(), screen-wake-lock=(), " +
 	"idle-detection=(), local-fonts=(), window-management=(), browsing-topics=()"

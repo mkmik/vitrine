@@ -21,20 +21,21 @@ func guideShort(cfg *Config) string {
 //go:embed guide_flows.md
 var guideFlows string
 
-var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db", "room", "sample", "user", "patterns"}
+var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db", "room", "sample", "user", "microphone", "patterns"}
 
 func guideText(topic string, cfg *Config) string {
 	sections := map[string]string{
-		"overview": guideOverview,
-		"page":     fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  "), cfg.MaxFilesBytes>>20, cfg.MaxFilesHistBytes>>20),
-		"db":       guideDB,
-		"room":     guideRoom,
-		"sample":   guideSample,
-		"user":     guideUser,
-		"patterns": guidePatterns,
-		"markdown": guideMarkdown,
-		"live":     guideLive,
-		"flows":    guideFlows,
+		"overview":   guideOverview,
+		"page":       fmt.Sprintf(guidePage, strings.Join(cfg.CDNs, "\n  "), cfg.MaxFilesBytes>>20, cfg.MaxFilesHistBytes>>20),
+		"db":         guideDB,
+		"room":       guideRoom,
+		"sample":     guideSample,
+		"microphone": guideMicrophone,
+		"user":       guideUser,
+		"patterns":   guidePatterns,
+		"markdown":   guideMarkdown,
+		"live":       guideLive,
+		"flows":      guideFlows,
 	}
 	if topic == "" {
 		topic = "overview"
@@ -74,7 +75,7 @@ Viewing: people open the link in a shell that runs the page in a sandboxed ifram
 
 Sharing levels: view (sees the head or a pinned version), interact (also writes shared storage; on a document, comments), edit (changes the HTML, sees history), owner. Grants go to a person (email), all signed-in users (listed for them, or only for those with the link), or the public (view/interact only; a server can turn public sharing off). New artifacts are private.
 
-Runtime: pages may call await claude.use("db" | "room" | "sample" | "user"), the same API shapes as Claude artifacts. Each resolves null when this view cannot run it (signed-out viewer, raw view, not declared). Declare capabilities with create(capabilities=...) or declare(). Topics: page, db, room, sample, user, patterns.`
+Runtime: pages may call await claude.use("db" | "room" | "sample" | "user"), the same API shapes as Claude artifacts. Each resolves null when this view cannot run it (signed-out viewer, raw view, not declared). Declare capabilities with create(capabilities=...) or declare(). A page can also hear the viewer (topic microphone). Topics: page, db, room, sample, user, microphone, patterns.`
 
 const guidePage = `# Page rules
 
@@ -142,6 +143,14 @@ opts: onText({text, delta}) streams (text = the whole answer so far: assign it);
 The first call in a view asks the viewer to allow it. Calls are rate-limited per viewer: call on a click or once at load, never in a loop.
 Errors (rejected {code, message, text?}): not_granted (hide), rate_limited (back off), cancelled, invalid_request, prompt_too_large, refused, empty_completion, invalid_json, upstream_error, tools_unavailable, images_unavailable (page tools and images are not supported on this server yet).
 sample.limits() -> {maxPromptBytes, modelTiers}.`
+
+const guideMicrophone = `# microphone — hear the viewer (declare {"microphone":{}})
+
+const stream = await navigator.mediaDevices.getUserMedia({audio: true})   // the browser's own call: there is no claude.use("microphone")
+Give the stream to Web Audio (createMediaStreamSource) or MediaRecorder. The first call asks the viewer, for this artifact; the browser may then ask for the site.
+audio may be {echoCancellation, noiseSuppression, autoGainControl} with true or false: turn all three off to measure sound (a tuner, a level meter). Other constraints are ignored. The sound is mono and comes about 50 ms late. video is refused.
+Call it only from a click or key press. Show that it is on, and call stop() on the track of that stream (not a clone) when done.
+Errors (DOMException): NotAllowedError (refused, not declared, no click, or the bare page), NotFoundError (no microphone), NotReadableError (in use). Say so and let the page work without it.`
 
 const guideUser = `# user — who is viewing (declare {"user":{}}; add "scopes":["profile"] for names, ["profile","email"] for emails)
 

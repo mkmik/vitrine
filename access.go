@@ -111,7 +111,7 @@ func (c *Caps) UserScope(s string) bool {
 	return false
 }
 
-var knownCaps = map[string]bool{"db": true, "room": true, "sample": true, "user": true}
+var knownCaps = map[string]bool{"db": true, "room": true, "sample": true, "user": true, "microphone": true}
 
 func decodeCap(raw json.RawMessage, v any) error {
 	t := strings.TrimSpace(string(raw))
@@ -148,6 +148,7 @@ func parseCaps(raw json.RawMessage) (*Caps, error) {
 		case "user":
 			c.User = &UserCap{}
 			err = decodeCap(v, c.User)
+		case "microphone": // no settings: the shell records (openMic in shell.js)
 		default:
 			continue // unknown capabilities are kept but inert
 		}
