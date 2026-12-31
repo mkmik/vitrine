@@ -247,7 +247,7 @@ func toolDefs() []map[string]any {
 				"html":         str("The complete HTML document (for a page)."),
 				"markdown":     str("The complete markdown text (for a document; add live: true for a live one)."),
 				"description":  str("Optional one-line description, used in listings and search."),
-				"capabilities": map[string]any{"type": "object", "description": `HTML pages only. Optional declaration, e.g. {"db":{},"user":{"scopes":["profile"]},"room":{},"sample":{}}. See guide.`},
+				"capabilities": map[string]any{"type": "object", "description": `HTML pages only. Optional declaration, e.g. {"db":{},"user":{"scopes":["profile"]},"room":{},"sample":{},"microphone":{}}. See guide.`},
 				"flows":        map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": `HTML pages only: the first words of the page's live texts, as markdown by flow name, e.g. {"story": "# Title\n\nText…"} for <live-text flow="story"></live-text>. People edit them in the page. See guide topic flows.`},
 				"live":         map[string]any{"type": "boolean", "description": "With markdown: a live document, the default for new writing: people edit and comment on it together, you change it with update, and ```embed blocks run interactive HTML. Leave it out only to host markdown made elsewhere as it is. See guide topic live."},
 			})},

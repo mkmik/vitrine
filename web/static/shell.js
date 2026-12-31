@@ -104,6 +104,7 @@
     window.open(u.href, '_blank', 'noopener,noreferrer');
   }
   function load(n) {
+    closeMics();
     state.shown = n;
     state.pendingHead = 0;
     docReady = docBusy = false;
@@ -596,7 +597,7 @@
           loadNotes();
           break;
         case 'deleted':
-          dropNext(); frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
+          dropNext(); closeMics(); frame.hidden = true; $('gone').hidden = false; $('gone').textContent = 'This artifact was deleted.';
           break;
         case 'db.snap':
           deliverSnap(m.sub, m.doc, m.docs, false);
@@ -667,6 +668,8 @@
   var OPS = { 'db.get': 1, 'db.query': 1, 'db.write': 1, 'db.acquire': 1, 'db.sub': 1, 'db.unsub': 1, 'room.join': 1, 'room.leave': 1, 'room.presence': 1, 'room.emit': 1, 'user.profiles': 1, 'user.search': 1 };
   var FIELDS = ['path', 'q', 'w', 'holder', 'ttlMs', 'data', 'room', 'topic', 'patch', 'ids', 'query'];
   var samplesInFlight = new Map(), sampleCache = new Map();
+  var mics = new Map(); // the page's microphone streams, by its id (openMic)
+  function closeMics() { mics.forEach(function (_, id) { closeMic(id); }); }
 
   // ---------------- db: saved snapshots and the HTTP fallback ----------------
   // activeSubs: the page's listeners (key "gen:sub"); pollSubs: those refreshed
@@ -793,6 +796,7 @@
       state.nonce = m.nonce;
       state.gen++;
       samplesInFlight.forEach(function (c) { c.abort(); }); samplesInFlight.clear();
+      closeMics();
       activeSubs.clear(); pollSubs.clear();
       helloInfoSent = false;
       // don't hold the page hostage to the socket: after 3 s it starts over HTTP
@@ -821,6 +825,10 @@
       if (autoSnap && !snapping) gotAutoSnap(m); else gotSnap(m);
     } else if (m.t === 'sample.abort') {
       var c = samplesInFlight.get(gen + ':' + m.id); if (c) c.abort();
+    } else if (m.t === 'mic') {
+      openMic(m.id, m.want || {}, gen);
+    } else if (m.t === 'mic.stop') {
+      closeMic(m.id);
     }
   }
 
@@ -1371,6 +1379,76 @@
         send({ t: 'sample.err', error: { code: 'upstream_error', message: String((e && e.message) || e) } });
       }).finally(function () { samplesInFlight.delete(gen + ':' + id); });
     });
+  }
+
+  // ---------------- microphone ----------------
+  // Chrome refuses the microphone to a sandboxed page ("Invalid security
+  // origin"), whatever the frame's allow attribute says. So the shell
+  // records, and sends the sound to the page, where runtime.js makes it a
+  // MediaStream again. The browser asks once for the whole site, so the shell
+  // asks for each artifact, and starts only on a click or key in the page.
+  // A yes is remembered; a no lasts until the next click.
+  var micKey = 'vitrine.mic.' + A.id, micAsk = null;
+  function askMic() {
+    try { if (localStorage.getItem(micKey) === 'allow') return Promise.resolve(true); } catch (e) { }
+    if (micAsk) return micAsk;
+    micAsk = new Promise(function (res) {
+      var d = $('micConsent');
+      d.returnValue = '';
+      d.onclose = function () {
+        var ok = d.returnValue === 'allow';
+        if (ok) try { localStorage.setItem(micKey, 'allow'); } catch (e) { }
+        micAsk = null;
+        res(ok);
+      };
+      d.showModal();
+    });
+    return micAsk;
+  }
+  function openMic(id, want, gen) {
+    var mic = { stream: null, ctx: null }, gone = function () { return mics.get(id) !== mic; };
+    var no = function (name, message) {
+      if (gone() && gen !== state.gen) return;
+      closeMic(id); toFrame({ t: 'mic.err', id: id, name: name, message: message });
+    };
+    if (A.kind !== 'html' || state.caps.indexOf('microphone') < 0) return no('NotAllowedError', 'this page does not declare the microphone');
+    if (navigator.userActivation && !navigator.userActivation.isActive) return no('NotAllowedError', 'ask for the microphone from a click');
+    if (!navigator.mediaDevices || !window.AudioWorkletNode) return no('NotFoundError', 'no microphone here');
+    if (mics.has(id) || mics.size >= 4) return no('NotReadableError', 'the microphone is already in use');
+    mics.set(id, mic);
+    askMic().then(function (ok) {
+      if (gone()) return;
+      if (!ok) return no('NotAllowedError', 'the viewer did not allow the microphone');
+      var audio = {};
+      ['echoCancellation', 'noiseSuppression', 'autoGainControl'].forEach(function (k) { if (typeof want[k] === 'boolean') audio[k] = want[k]; });
+      return navigator.mediaDevices.getUserMedia({ audio: audio }).then(function (stream) {
+        if (gone()) return stopTracks(stream);
+        mic.stream = stream;
+        var ctx = mic.ctx = new AudioContext();
+        return ctx.audioWorklet.addModule('/static/mic-worklet.js').then(function () {
+          if (gone()) return;
+          var node = new AudioWorkletNode(ctx, 'vitrine-mic', { channelCount: 1, channelCountMode: 'explicit' });
+          toFrame({ t: 'mic.on', id: id, rate: ctx.sampleRate });
+          node.port.onmessage = function (e) {
+            if (gone() || !frame.contentWindow) return;
+            frame.contentWindow.postMessage({ __vitrine: 1, t: 'mic.pcm', id: id, pcm: e.data }, '*', [e.data.buffer]);
+          };
+          stream.getAudioTracks()[0].onended = function () { // unplugged, or taken back in the browser's settings
+            if (!gone()) { closeMic(id); toFrame({ t: 'mic.end', id: id }); }
+          };
+          ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination); // it puts out silence
+          return ctx.resume();
+        });
+      });
+    }).catch(function (e) { if (!gone()) no((e && e.name) || 'NotReadableError', String((e && e.message) || e)); });
+  }
+  function stopTracks(s) { s.getTracks().forEach(function (t) { t.stop(); }); }
+  function closeMic(id) {
+    var mic = mics.get(id);
+    if (!mic) return;
+    mics.delete(id);
+    if (mic.stream) stopTracks(mic.stream);
+    if (mic.ctx) mic.ctx.close().catch(function () { });
   }
 
   idb().catch(function () { }); // open early so saved snapshots beat the network

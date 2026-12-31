@@ -19,6 +19,7 @@ runtime, markdown documents, the page hardening and sign-in.
 | `flows_test.py` | live texts in a page, in the viewer: typing together, the bar, versions that load nothing, a new layout while someone types (caret, focus and every key kept), readers and commenters, comments on words, offline, a text whose boxes are gone, in three engines side by side |
 | `files_test.py` | files next to a page: sent with the `upload` tool's own curl command; scripts, modules, styles, images, audio, data, wasm and a worker load in the viewer, in older versions, signed out and in the bare page; a page can't fetch another's; files are saved, never opened as pages; new HTML keeps their addresses, so the browser's copies stay good; an element can be commented on, the thumbnail has the page's styles, in three engines side by side |
 | `folders_test.py` | the artifacts list: tabs, type filter, search, list view, stars, folders (drag and drop, menus, rename, delete), deleting artifacts, and that they stay personal, in three engines |
+| `mic_test.py` | the microphone: asked for each artifact, the sound a page gets has the right pitch, refused without the declaration, a click or a yes, off when the page stops it or another version loads (Chromium, which has a pretend microphone) |
 | `harden_test.py` | WebRTC, child frames, self-navigation, popups and network hints, in three engines; fails against builds without the hardening |
 | `auth_test.py` | sign-in methods (oidc against `mock_idp.py`, proxy headers / secret / JWT, dev) and the configurations that must refuse to start |
 

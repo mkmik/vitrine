@@ -63,6 +63,9 @@
         connected = !!m.info.connected;
         helloWaiters.splice(0).forEach(function (f) { f(info); });
         break;
+      case 'mic.on': case 'mic.err': case 'mic.pcm': case 'mic.end':
+        onMic(m);
+        break;
       case 're':
         var p = pending.get(m.id);
         if (!p) return;
@@ -787,6 +790,65 @@
     sampleNS = Object.freeze(fn);
     return sampleNS;
   }
+
+  // ================= microphone =================
+  // navigator.mediaDevices.getUserMedia({audio}) for a page that declares
+  // microphone: Chrome refuses it to a sandboxed page, so the shell records
+  // and sends the sound here (openMic in shell.js), where it is played, unheard,
+  // into a MediaStream. The page can't tell, but for about 50 ms more delay.
+  var micWait = new Map(), micOn = new Map();
+  var devices = framed ? navigator.mediaDevices : null, nativeGUM = devices && devices.getUserMedia;
+  function micError(name, message) { return new DOMException(message, name); }
+  function onMic(m) {
+    var on = micOn.get(m.id), w = micWait.get(m.id);
+    if (m.t === 'mic.pcm') { if (on) on.push(m.pcm); return; }
+    if (m.t === 'mic.end') { if (on) on.end(true); return; }
+    if (!w) return;
+    micWait.delete(m.id);
+    if (m.t === 'mic.err') return w.rej(micError(m.name, m.message));
+    try { w.res(micStream(m.id, m.rate)); } catch (e) { post({ t: 'mic.stop', id: m.id }); w.rej(e); }
+  }
+  function micStream(id, rate) {
+    var ctx = new AudioContext({ sampleRate: rate }), out = ctx.createMediaStreamDestination(), at = 0;
+    out.channelCount = 1;
+    var track = out.stream.getAudioTracks()[0], stop = track.stop;
+    var on = {
+      push: function (pcm) {
+        var now = ctx.currentTime;
+        if (at < now) at = now + 0.04;        // the first piece, or one that came late
+        else if (at > now + 0.3) return;      // the page was held up: catch up
+        var b = ctx.createBuffer(1, pcm.length, rate), s = ctx.createBufferSource();
+        b.copyToChannel(pcm, 0); s.buffer = b; s.connect(out); s.start(at);
+        at += pcm.length / rate;
+      },
+      end: function (byShell) {
+        if (!micOn.delete(id)) return;
+        stop.call(track);
+        ctx.close().catch(function () { });
+        if (byShell) track.dispatchEvent(new Event('ended')); else post({ t: 'mic.stop', id: id });
+      }
+    };
+    track.stop = function () { on.end(false); };
+    micOn.set(id, on);
+    ctx.resume().catch(function () { });
+    return out.stream;
+  }
+  if (nativeGUM) devices.getUserMedia = function getUserMedia(c) {
+    if (!c || !c.audio || c.video) return nativeGUM.call(devices, c); // refused
+    return waitHello(10000).then(function (i) {
+      if (!i || !hasCap('microphone')) throw micError('NotAllowedError', 'this page does not declare the microphone capability');
+      return new Promise(function (res, rej) {
+        var id = ++seq, want = {};
+        ['echoCancellation', 'noiseSuppression', 'autoGainControl'].forEach(function (k) {
+          var v = c.audio[k];
+          if (v && typeof v === 'object') v = 'exact' in v ? v.exact : v.ideal;
+          if (typeof v === 'boolean') want[k] = v;
+        });
+        micWait.set(id, { res: res, rej: rej });
+        post({ t: 'mic', id: id, want: want });
+      });
+    });
+  };
 
   // ================= claude.use =================
   var memo = new Map();
