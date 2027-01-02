@@ -18,6 +18,7 @@
 - [HTML pages](using/pages.md)
   - [Shared data, presence and AI](using/runtime.md)
   - [Text people can edit](using/live-text.md)
+  - [A place for comments](using/placed-comments.md)
 - [Agent tools](using/tools.md)
 - [What is missing](status.md)
 
@@ -41,6 +42,7 @@
 - [Live text in pages](internals/flows.md)
 - [Comments on markdown documents](internals/comments.md)
 - [Comments on pages](internals/page-comments.md)
+  - [A page's own place for them](internals/placed-comments.md)
 
 # Contributing
 

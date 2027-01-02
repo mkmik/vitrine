@@ -111,6 +111,8 @@ Only ids are written into the page. What people say is in the database:
 The scripts do run in the same frame as the picker, so they could send its messages. The viewer therefore treats those as hints.
 You write every comment in the viewer's own panel, and the server checks the element.
 
+That stays so when a page has [a place of its own](placed-comments.md) for its comments: the viewer draws them over the page.
+
 ## Loose ends
 
 - Deleting a comment leaves its id in the page. `read` doesn't list it, and agents may remove it.

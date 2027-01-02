@@ -6,6 +6,8 @@
 - **Files next to a live document.** Only HTML pages have them.
 - **Text boxes in pages** are not tested on real phones or with screen readers. Printing them was never looked at, and a saved copy
   of the page doesn't contain their text.
+- **Comments in a page's own place** are not tested on real phones. They don't use fonts that the page loads, and follow a
+  scrolling page a moment late.
 - **Saving a page with its files.** Source saves the HTML only.
 - **Removing old versions.** They are kept forever, and so are deleted words in live documents.
 

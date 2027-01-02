@@ -151,6 +151,7 @@
       var s = src[i], d = dst[i];
       switch (s.tagName) {
         case 'SCRIPT': case 'VITRINE-MARKS': case 'VITRINE-BAR': d.remove(); break; // the comment marks (pick.js) and the text's bar (flow.js) are not the page
+        case 'LIVE-COMMENTS': d.removeAttribute('data-count'); d.removeAttribute('data-active'); break; // the viewer's comments are not in the page: no empty place for them (place.js)
         case 'INPUT':
           if (s.type === 'checkbox' || s.type === 'radio') d.toggleAttribute('checked', s.checked); else d.setAttribute('value', s.value);
           break;

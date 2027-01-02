@@ -46,6 +46,7 @@
 </header>
 <main class="stage">
   <iframe id="frame" title="artifact" sandbox="allow-scripts allow-forms allow-downloads" allow="fullscreen; clipboard-write" referrerpolicy="no-referrer"></iframe>
+  <div class="place" id="place" role="region" aria-label="Comments" hidden></div>
   <div class="gone" id="gone" hidden></div>
 </main>
 <aside class="panel" id="history" hidden>
@@ -54,14 +55,19 @@
 </aside>
 <aside class="panel notes" id="notes" hidden>
   <div class="panel-head"><b>Comments</b><button class="icon" data-close aria-label="Close">✕</button></div>
+  <div id="notesBody">
   <div class="notes-top">
     <button class="primary small" id="pickBtn">Comment on an element</button>
     <label class="toggle" id="notesDoneWrap" hidden><input type="checkbox" id="notesDone"><span>Show resolved</span></label>
+    <button class="icon" id="placeClose" title="Hide the comments" aria-label="Hide the comments">✕</button>
   </div>
   <p class="muted small notes-hint" id="pickHint" hidden>Click an element of the page. ↑ picks the element around it, ↓ goes back. Esc cancels.</p>
   <p class="small notes-hint notes-msg" id="notesMsg" hidden></p>
+  <div id="notesCards">
   <div id="notesDraft"></div>
   <div id="notesList"></div>
+  </div>
+  </div>
 </aside>
 <dialog id="share">
   <form method="dialog" class="dlg">

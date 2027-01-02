@@ -396,7 +396,7 @@
   // history panel
   function openHistory() {
     $('history').hidden = false;
-    if (PN.on) openNotes(false);
+    if (!$('notes').hidden) openNotes(false);
     var ol = $('versions'); ol.textContent = 'Loading…';
     api('GET', '/api/artifacts/' + A.id + '/history').then(function (j) {
       ol.textContent = '';
@@ -959,8 +959,7 @@
       PN.draft = { flow: m.at, a: m.a.slice(0, 40), b: m.b.slice(0, 40), quote: m.quote.slice(0, 20000) }; // (the server takes 10000 characters)
       PN.msg = '';
       openNotes(true);
-      var ta = $('notesDraft').querySelector('textarea');
-      if (ta) ta.focus();
+      focusDraft();
     } else if (m.t === 'open' && PN.on) openThread(m.id);
   }
   // sendNotes gives the page's boxes the threads on their words. They always have
@@ -1021,7 +1020,9 @@
   // and marks those with threads. What it posts is a hint: the person writes
   // the comment here, and the server checks the element. Nothing it posts
   // costs a request: the page could post it in a loop.
-  // PN.on: the panel is open; list: the threads placed on version listV;
+  // A page can have a place of its own for the threads (the next part): they
+  // are then drawn there, and the panel stays closed.
+  // PN.on: the threads show, in the panel or the page's place, and are marked in the page; list: the threads placed on version listV;
   // draft: {v, at, a, k, quote} of the element picked (a: the way to it from
   // the element at, for one the page's script made; k: the item it is, named by the script); text: the words typed for it,
   // kept across a new pick; replies: words typed per thread; box: the open
@@ -1033,6 +1034,12 @@
   // whose element shows other words now, as the frame says (a hint, as all it says).
   var PN = { on: false, list: [], listV: 0, seq: 0, active: '', draft: null, text: '', picking: false, wantPick: false, done: false, replies: {}, box: null,
     msg: '', loadErr: '', stale: false, frameV: 0, none: false, edit: null, moved: {} };
+  // The page's place: ask: someone opened the comments (the button, a mark, words to comment on); off: or closed
+  // them; has: the page has a place; at: where it is, as the page last said, or null while it shows none; seq,
+  // said: what the page was told last; wait: its answer is awaited; side: the panel was opened for want of a place,
+  // and stays; closing: they go once the page shows them whether or not one is open; focus: the new comment's
+  // box gets the focus once it shows; moved: when the place last moved
+  var PL = { ask: false, off: false, has: false, at: null, seq: 0, said: '', wait: 0, side: false, closing: false, focus: false, moved: 0, h: 0, style: '', opened: 0 };
   // takeAnchor: version h only added a thread's id to an element (htmlanchor.go).
   // On the version before, the frame shows that page already: it is shown as h.
   function takeAnchor(h) {
@@ -1066,6 +1073,7 @@
   function pageLeft() {
     if (PN.picking) { PN.picking = false; PN.wantPick = true; }
     if (PN.draft && !PN.draft.flow) { PN.draft = null; PN.msg = 'The page changed: pick the element again.'; }
+    placeLeft();
     if (PN.on || PN.list.length) renderNotes();
   }
   // busy: a new version waits while someone picks or writes in the open panel (their element is in the page shown)
@@ -1097,11 +1105,8 @@
     if (key !== PN.marks) { PN.marks = key; toPick({ t: 'marks', marks: marks }); }
   }
   function openNotes(on) {
-    PN.on = on;
-    $('notes').hidden = !on;
-    if (on) $('history').hidden = true;
-    document.body.classList.toggle('notes-on', on);
-    $('notesBtn').setAttribute('aria-pressed', String(on));
+    PN.on = PL.ask = on; PL.off = !on; PL.side = PL.closing = PL.focus = false;
+    tellPlace(); putNotes();
     if (!on) pickMode(false);
     else if (PN.wantPick && !PN.picking && pageNotes()) return pickMode(true); // asked for before the page came
     renderNotes();
@@ -1128,14 +1133,16 @@
     // its own version): its marks, and picking if it was asked for (the old page may have had the message).
     // The page can post this too: it costs no request (load asks for the threads)
     if (m.t === 'ready' && m.v === PN.frameV) {
-      PN.marks = null; PN.moved = {}; sendMarks(); sendNotes();
+      PN.marks = null; PL.said = ''; PN.moved = {}; sendMarks(); sendNotes();
       PN.none = m.n === 0; // too big or too deep: the server gave it no ordinals (htmlanchor.go)
       if (PN.none && (PN.wantPick || PN.picking)) pickMode(false);
       else if ((PN.wantPick || PN.picking) && PN.on && pageNotes()) pickMode(true);
       if (PN.on) renderNotes();
       return;
     }
+    if (m.t === 'place' && m.v === PN.frameV) return onPlace(m);
     if (!pageNotes()) return;
+    if (m.t === 'away') return onAway();
     if (m.t === 'cancel') return pickMode(false);
     if (m.t === 'moved' && Array.isArray(m.ids)) {
       var mv = {};
@@ -1148,16 +1155,15 @@
       var str = function (x, n) { return typeof x === 'string' ? x.slice(0, n) : ''; };
       PN.draft = { v: PN.frameV, at: m.at, a: str(m.a, 1000), k: str(m.k, 200), quote: str(m.quote, 1000) };
       pickMode(false);
-      var ta = $('notesDraft').querySelector('textarea');
-      if (ta) ta.focus();
+      focusDraft();
       return;
     }
-    if (m.t === 'open' && PN.on) openThread(m.id); // a badge: they are there only while the panel is open
+    if (m.t === 'open' && PN.on) openThread(m.id); // a badge: they are there only while the threads show
   }
   function openThread(id) {
     if (typeof id !== 'string' || !PN.list.some(function (c) { return c.id === id; })) return;
-    PN.active = id;
-    renderNotes(); setBusy(notesBusy());
+    PN.active = id; PL.ask = true; PL.opened = Date.now();
+    tellPlace(); putNotes(); renderNotes(); setBusy(notesBusy());
     var card = $('notesList').querySelector('[data-id="' + CSS.escape(id) + '"]');
     if (card) card.scrollIntoView({ block: 'nearest' });
   }
@@ -1194,7 +1200,7 @@
     var ts = threads(), open = ts.filter(function (t) { return !t.root.resolved; }).length, done = ts.length - open;
     $('notesCount').textContent = open ? String(open) : '';
     $('notesBtn').hidden = !pageNotes();
-    sendMarks(); sendNotes();
+    sendMarks(); sendNotes(); tellPlace();
     if (!PN.on) return;
     $('pickBtn').hidden = !pageNotes() || PN.none;
     $('notesDoneWrap').hidden = !done;
@@ -1248,8 +1254,9 @@
       });
       card.addEventListener('click', function () {
         PN.active = on ? '' : r.id;
-        if (!on && r.flow) toPage({ t: 'reveal', id: r.id });
-        else if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '' });
+        var near = inPlace(); // beside its words: the page moves only if they are out of sight
+        if (!on && r.flow) toPage({ t: 'reveal', id: r.id, near: near });
+        else if (!on && r.at != null) toPick({ t: 'reveal', at: r.at, a: r.a || '', k: r.b || '', q: r.quote || '', near: near });
         renderNotes(); setBusy(notesBusy());
       });
       card.appendChild(el('div', { class: 'head' }, [el('span', { class: 'pin', text: String(t.n), title: 'Its number on the page' }), el('div', { class: 'quote', text: clipQuote(r.quote) })]));
@@ -1290,7 +1297,173 @@
       list.appendChild(card);
       if (r.id === focused) card.focus({ preventScroll: true });
     });
+    arrange();
   }
+
+  // ---------------- the page's own place for its comments ----------------
+  // <live-comments> in a page is an empty place (web/place.js): the page says
+  // where it is, and #notesBody, what the panel has in it, is laid over the
+  // frame there. It stays in this page, so the page's scripts can neither read
+  // the threads nor press anything in them. What the page says is checked:
+  // numbers and colours only, and the words are always legible.
+  function inPlace() { return PN.on && !PL.side && !!PL.at; }
+  // putNotes: the threads in the page's place, or the panel, or nowhere
+  function putNotes() {
+    var place = $('place'), body = $('notesBody'), here = inPlace(), panel = PN.on && PL.ask && !here && !PL.wait;
+    if (panel && PL.has && !PL.side) { PL.side = true; tellPlace(); } // with the panel open the page is narrower: its place may come and go with that
+    $('notes').hidden = !panel;
+    if (panel) $('history').hidden = true;
+    document.body.classList.toggle('notes-on', panel);
+    $('notesBtn').setAttribute('aria-pressed', String(panel || here));
+    place.hidden = !here;
+    var to = here ? place : $('notes');
+    if (body.parentNode !== to && (here || panel)) {
+      var a = document.activeElement, had = body.contains(a), s = had && a.tagName === 'TEXTAREA' ? [a.selectionStart, a.selectionEnd] : null;
+      to.appendChild(body);
+      if (had) { a.focus({ preventScroll: true }); if (s) a.setSelectionRange(s[0], s[1]); }
+    }
+    if (here) drawPlace();
+    else if (body.parentNode === $('notes')) { body.removeAttribute('style'); undoMargin(); }
+    if (PL.focus && (here || panel)) focusDraft();
+  }
+  function focusDraft() {
+    var ta = $('notesDraft').querySelector('textarea');
+    if (ta) ta.focus({ preventScroll: inPlace() });
+    PL.focus = !!ta && document.activeElement !== ta; // it does not show yet
+  }
+  // tellPlace: what the page's place has to hold. Its answer says where it is then
+  function tellPlace() {
+    if (A.kind !== 'html' || !PL.has) return;
+    var on = PN.on && !PL.side && pageNotes(), n = on ? shownThreads().length : 0;
+    var active = on && (PL.ask || !!PN.active || !!PN.draft || PN.picking || PN.wantPick);
+    var key = n + '|' + active, old = PL.said.split('|').slice(0, 2).join('|');
+    if (PL.said === key + '|' + PL.h) return;
+    PL.said = key + '|' + PL.h; PL.seq++;
+    if (key !== old) { // it may come or go
+      clearTimeout(PL.wait);
+      PL.wait = setTimeout(function () { PL.wait = 0; putNotes(); }, 700);
+    }
+    toPick({ t: 'place', seq: PL.seq, count: n, active: active, h: PL.h });
+  }
+  // a new page goes into the frame: its place, if it has one, is somewhere else
+  function placeLeft() {
+    var was = inPlace();
+    PL.at = null; PL.has = false; PL.said = ''; PL.side = false;
+    clearTimeout(PL.wait);
+    PL.wait = was ? setTimeout(function () { PL.wait = 0; putNotes(); }, 3000) : 0; // else the panel would open for a moment
+    putNotes();
+  }
+  function onPlace(m) {
+    var nums = function (a, n) { return Array.isArray(a) && a.length === n && a.every(function (x) { return typeof x === 'number' && isFinite(x) && Math.abs(x) < 1e7; }); };
+    var had = PL.has;
+    PL.has = m.has === true;
+    if (!pageNotes()) return;
+    if (PL.has && !had) {
+      if (!PN.on && !PL.off) { PN.on = true; renderNotes(); } // the page shows them by itself
+      tellPlace();
+    } else if (had && !PL.has && !PL.ask) { PN.on = false; renderNotes(); }
+    if (PL.has && m.seq !== PL.seq) return; // from before it was told
+    if (PL.has || !PL.at) { clearTimeout(PL.wait); PL.wait = 0; }
+    var old = PL.at;
+    PL.at = PL.has && nums(m.box, 4) && nums(m.clip, 4) ? { box: m.box, clip: m.clip, lim: m.lim === true, layout: m.layout === 'margin' || m.layout === 'row' ? m.layout : 'list',
+      tops: m.tops && typeof m.tops === 'object' ? m.tops : {}, style: m.style && typeof m.style === 'object' ? m.style : {} } : null;
+    if (PL.at && (!old || Math.abs(old.box[0] - m.box[0]) + Math.abs(old.box[1] - m.box[1]) > 4)) PL.moved = performance.now();
+    if (PL.closing) { PL.closing = false; if (PL.at) return openNotes(false); }
+    putNotes();
+  }
+  // a click in the page, beside the comments: the open thread closes, unless someone is writing in it
+  function onAway() {
+    if (!inPlace() || notesBusy() || PN.edit || Date.now() - PL.opened < 300) return;
+    PN.active = ''; PL.ask = false; renderNotes();
+  }
+  // any CSS colour as [r, g, b, a], or null
+  var ink = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  ink.canvas.width = ink.canvas.height = 1;
+  function rgba(c) {
+    if (typeof c !== 'string' || c.length > 200 || !CSS.supports('color', c)) return null;
+    ink.clearRect(0, 0, 1, 1); ink.fillStyle = '#000'; ink.fillStyle = c; ink.fillRect(0, 0, 1, 1);
+    return Array.from(ink.getImageData(0, 0, 1, 1).data);
+  }
+  function over(c, b) { var a = c[3] / 255; return [0, 1, 2].map(function (i) { return Math.round(c[i] * a + b[i] * (1 - a)); }).concat(255); }
+  function light(c) {
+    var l = c.slice(0, 3).map(function (x) { x /= 255; return x <= .03928 ? x / 12.92 : Math.pow((x + .055) / 1.055, 2.4); });
+    return .2126 * l[0] + .7152 * l[1] + .0722 * l[2];
+  }
+  function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); }
+  function css(c) { return 'rgb(' + c.slice(0, 3).join(' ') + ')'; }
+  // the page's colours, but never words that can't be read: someone answers what they say
+  function dress(s) {
+    var key = JSON.stringify(s), place = $('place').style;
+    if (key === PL.style) return;
+    PL.style = key;
+    var white = [255, 255, 255, 255], black = [20, 20, 20, 255];
+    var some = function (c) { c = rgba(c); return c && c[3] > 0 ? c : null; };
+    var num = function (x, lo, hi, d) { return typeof x === 'number' && isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+    var page = over(some(s.page) || white, white), bg = over(some(s.bg) || page, page);
+    var best = contrast(white, bg) > contrast(black, bg) ? white : black;
+    var pick = function (c, min) { c = c && over(c, bg); return c && contrast(c, bg) >= min ? c : null; };
+    var fg = pick(some(s.fg), 4.5) || pick(some(s.color), 4.5) || best;
+    var mix = function (a) { return over([fg[0], fg[1], fg[2], a * 255], bg); };
+    var acc = pick(some(s.accent), 1.5) || fg;
+    var vars = { '--bg': css(bg), '--card': css(bg), '--fg': css(fg), '--muted': css(pick(mix(.68), 3.5) || fg), '--line': css(some(s.line) ? over(some(s.line), bg) : mix(.2)), '--hover': css(mix(.08)),
+      '--accent': css(acc), '--accent-fg': css(contrast(white, acc) > contrast(black, acc) ? white : black), '--link': css(pick(acc, 4.5) || fg), '--danger': best === white ? '#ff9b8f' : '#b42318',
+      '--radius': num(s.radius, 0, 28, 10) + 'px', '--gap': num(s.gap, 0, 40, 10) + 'px', '--size': num(s.size, 13, 19, 15) + 'px' };
+    Object.keys(vars).forEach(function (k) { place.setProperty(k, vars[k]); });
+    place.fontFamily = ''; // (a font the page loaded is not here: the next one in its list is)
+    if (typeof s.font === 'string' && s.font.length <= 300 && CSS.supports('font-family', s.font)) place.fontFamily = s.font;
+  }
+  function drawPlace() {
+    var at = PL.at, place = $('place'), body = $('notesBody'), b = at.box, c = at.clip;
+    dress(at.style);
+    place.className = 'place ' + at.layout;
+    place.style.visibility = c[2] > 2 && c[3] > 2 ? '' : 'hidden'; // out of sight, or under something of the page
+    place.style.left = c[0] + 'px'; place.style.top = c[1] + 'px'; place.style.width = c[2] + 'px'; place.style.height = c[3] + 'px';
+    body.style.left = (b[0] - c[0]) + 'px'; body.style.top = (b[1] - c[1]) + 'px'; body.style.width = b[2] + 'px';
+    body.style.maxHeight = at.lim ? b[3] + 'px' : '';
+    arrange();
+  }
+  function cards() { return [].slice.call($('notesCards').querySelectorAll('.note')); }
+  function undoMargin() { cards().forEach(function (e) { e.style.top = ''; }); $('notesCards').style.height = ''; }
+  // arrange: in a margin each thread is beside its words, or as near as the
+  // others let it: the open one comes first. Then the page is told the height
+  function arrange() {
+    if (!inPlace()) return;
+    var at = PL.at, body = $('notesBody'), all = $('notesCards');
+    if (at.layout !== 'margin') undoMargin();
+    else {
+      var gap = parseFloat($('place').style.getPropertyValue('--gap')) || 0, from = all.offsetTop;
+      var xs = cards().map(function (e, i) {
+        var id = e.getAttribute('data-id') || '', y = Object.hasOwn(at.tops, id) ? at.tops[id] : NaN;
+        return { e: e, h: e.offsetHeight, on: e.classList.contains('on'), i: i, y: typeof y === 'number' && isFinite(y) && Math.abs(y) < 1e6 ? y - from : 1e7 }; // (gone: at the end)
+      }).sort(function (a, b) { return a.y - b.y || a.i - b.i; });
+      var k = xs.findIndex(function (x) { return x.on && !x.e.hasAttribute('data-id'); }), end = 0; // the one being written, else the open one
+      if (k < 0) k = Math.max(0, xs.findIndex(function (x) { return x.on; }));
+      xs.forEach(function (x) { x.t = x.y === 1e7 ? end : Math.max(x.y, end, 0); end = x.t + x.h + gap; });
+      if (xs[k] && xs[k].y !== 1e7) { // the ones above make room for it, as far as there is some
+        xs[k].t = Math.max(0, xs[k].y);
+        for (var i = k - 1; i >= 0; i--) xs[i].t = Math.min(xs[i].t, xs[i + 1].t - xs[i].h - gap);
+        var up = Math.min(0, xs[0].t);
+        for (i = 0; i <= k; i++) xs[i].t -= up;
+        for (i = k + 1; i < xs.length; i++) xs[i].t = Math.max(xs[i].y === 1e7 ? 0 : xs[i].y, xs[i - 1].t + xs[i - 1].h + gap);
+      }
+      xs.forEach(function (x) { x.e.style.top = x.t + 'px'; });
+      var last = xs[xs.length - 1];
+      all.style.height = (last ? last.t + last.h : 0) + 'px';
+    }
+    var h = Math.min(20000, Math.ceil(body.scrollHeight));
+    if (h !== PL.h) { PL.h = h; tellPlace(); }
+  }
+  // the wheel, or a finger, over the threads: what can't scroll there scrolls the page under them
+  function passOn(e, dx, dy) {
+    for (var t = e.target; t && t !== $('place'); t = t.parentNode) {
+      var cs = t.nodeType === 1 && getComputedStyle(t);
+      if (cs && /auto|scroll/.test(cs.overflowY) && t.scrollHeight > t.clientHeight + 1 && (dy < 0 ? t.scrollTop > 0 : t.scrollTop + t.clientHeight < t.scrollHeight - 1)) return;
+      if (cs && /auto|scroll/.test(cs.overflowX) && t.scrollWidth > t.clientWidth + 1 && Math.abs(dx) > Math.abs(dy)) return;
+    }
+    if (e.cancelable) e.preventDefault();
+    toPick({ t: 'scroll', dx: dx, dy: dy });
+  }
+
   // changing one's own comment: its words become a box, kept across lists like the reply box
   function editor(c, one) {
     var e = PN.edit, stop = function () { if (PN.edit === e) PN.edit = null; leaveList(); renderNotes(); };
@@ -1301,8 +1474,37 @@
     return box;
   }
   if (A.kind === 'html') {
-    $('notesBtn').addEventListener('click', function () { openNotes(!PN.on); if (PN.on) loadNotes(); });
+    $('notesBtn').addEventListener('click', function () { openNotes(!(inPlace() || !$('notes').hidden)); if (PN.on) loadNotes(); });
     document.querySelector('#notes [data-close]').addEventListener('click', function () { openNotes(false); });
+    $('placeClose').addEventListener('click', function () {
+      if (PN.draft || PN.picking || PN.wantPick || !(PL.ask || PN.active)) return openNotes(false);
+      PL.closing = true; PL.ask = false; PN.active = ''; setBusy(notesBusy()); renderNotes(); // gone, if the page shows them only while one is open
+    });
+    // a page could move its place under the pointer just as someone presses in the page
+    $('place').addEventListener('click', function (e) {
+      if (e.detail && performance.now() - PL.moved < 250 && e.target.closest('button')) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+    $('place').addEventListener('wheel', function (e) {
+      if (!e.ctrlKey) passOn(e, e.deltaX * (e.deltaMode === 1 ? 16 : 1), e.deltaY * (e.deltaMode === 1 ? 16 : 1));
+    }, { passive: false });
+    var finger = null;
+    $('place').addEventListener('touchstart', function (e) { finger = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+    $('place').addEventListener('touchmove', function (e) {
+      var t = e.touches[0], f = finger;
+      if (!f || e.touches.length !== 1) return;
+      finger = t; passOn(e, f.clientX - t.clientX, f.clientY - t.clientY);
+    }, { passive: false });
+    $('place').addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !PN.picking && (PN.active || PL.ask) && !notesBusy() && !PN.edit) { PN.active = ''; PL.ask = false; renderNotes(); }
+    });
+    new ResizeObserver(function () { arrange(); }).observe($('notesCards'));
+    new ResizeObserver(function () { arrange(); }).observe($('notesDraft'));
+    var wide = innerWidth;
+    window.addEventListener('resize', function () {
+      if (wide === innerWidth) return; // (a phone's keyboard)
+      wide = innerWidth;
+      if (PL.side && !notesBusy()) { PL.side = false; PL.at = null; tellPlace(); putNotes(); }
+    });
     $('pickBtn').addEventListener('click', function () { pickMode(!PN.picking && !PN.wantPick); });
     $('notesDone').addEventListener('change', function (e) { PN.done = e.target.checked; renderNotes(); });
     document.addEventListener('keydown', function (e) {

@@ -15,13 +15,17 @@ func guideShort(cfg *Config) string {
 - Optional runtime, same API as Claude artifacts: const db = await claude.use("db") (also "room", "sample", "user"); each resolves null when unavailable, so render without it first. Declare what you use with create's capabilities or declare.
 - data-vitrine-comment="…" on an element holds people's comment threads (read lists them under comments): keep it on its element when you change or move it.
 - Text people should edit in the page goes in <live-text flow="name"></live-text>, its words passed as create's flows (guide topic flows), not in the HTML.
+- People's comments show in a panel beside the page, or where you put <live-comments></live-comments>: a margin, a shelf, a sidebar, an overlay (guide topic comments). Give a page that people will read and discuss one.
 - When a script draws items people may comment on, set data-vitrine-key on each item's pieces, from its data (e.g. its name), and keep the keys when you redraw.`
 }
 
 //go:embed guide_flows.md
 var guideFlows string
 
-var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "db", "room", "sample", "user", "microphone", "patterns"}
+//go:embed guide_comments.md
+var guideComments string
+
+var guideTopics = []string{"overview", "markdown", "live", "page", "flows", "comments", "db", "room", "sample", "user", "microphone", "patterns"}
 
 func guideText(topic string, cfg *Config) string {
 	sections := map[string]string{
@@ -36,6 +40,7 @@ func guideText(topic string, cfg *Config) string {
 		"markdown":   guideMarkdown,
 		"live":       guideLive,
 		"flows":      guideFlows,
+		"comments":   guideComments,
 	}
 	if topic == "" {
 		topic = "overview"
@@ -58,7 +63,7 @@ const guideOverview = `# vitrine artifacts — overview
 
 An artifact has a stable id and link (https://<host>/a/<id>), a linear version history, and one of three kinds, fixed at creation:
 - live: a live document, the default for writing people read (explainers, design docs, specs, PRDs, plans, reports, notes). People edit it together in the browser and comment on its words; agents change it with update, not edit. Interactive parts go in it as embeds: an ` + "```embed" + ` code block is HTML that runs as a widget where the text needs it. Prefer it to an html page whenever words carry the content: its text and comments stay put across edits. See topic live.
-- html: ONE self-contained HTML page, when the whole thing is an app, tool, game, dashboard or slide deck, or uses the runtime (db, room, sample, user). See topic page. When the layout matters and people should edit the words (a magazine page, a poster, slides, a page with a text beside its chart), put <live-text> boxes in it: text people edit together and comment on, that runs from box to box, in any layout you make. See topic flows.
+- html: ONE self-contained HTML page, when the whole thing is an app, tool, game, dashboard or slide deck, or uses the runtime (db, room, sample, user). See topic page. When the layout matters and people should edit the words (a magazine page, a poster, slides, a page with a text beside its chart), put <live-text> boxes in it: text people edit together and comment on, that runs from box to box, in any layout you make. See topic flows. Comments can have a place in the layout too: <live-comments>, topic comments.
 - markdown: hosts markdown written elsewhere as it is (a README, an exported report), rendered by vitrine's viewer, with no editing in the browser and no embeds. See topic markdown.
 
 Tools:
@@ -97,6 +102,7 @@ const guidePage = `# Page rules
   Tap targets at least 44px; nothing only on hover (use click, show the control); inputs at font-size 16px or more (smaller makes iOS zoom in); full-height layouts use 100dvh, not 100vh.
 - Readable in light and dark (prefers-color-scheme).
 - Text for people to edit in the page: <live-text flow="name"></live-text>, topic flows. Don't build an editor of your own on db.
+- A place in your layout for people's comments: <live-comments></live-comments>, topic comments. Don't build comments of your own on db.
 - A new version reloads the iframe: state that must survive lives in db, not in JS variables.`
 
 const guideDB = `# db — shared document store (declare {"db":{}}, usually with {"user":{}})
