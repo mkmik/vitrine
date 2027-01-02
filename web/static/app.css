@@ -92,6 +92,35 @@ body.notes-on .stage { margin-right: min(380px, 100vw); }
 .note .row-btns, #notesDraft .row-btns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
 .note .err, #notesDraft .err { color: var(--danger); font-size: 13px; }
 .notes-msg { color: var(--danger); }
+#placeClose { display: none; }
+/* a page's own place for its comments (shell.js): the same threads, over the frame, in the page's colours */
+.place { position: absolute; overflow: hidden; pointer-events: none; color: var(--fg); font-size: var(--size); }
+.place #notesBody { position: absolute; box-sizing: border-box; overflow: hidden auto; }
+.place.margin #notesBody { overflow: visible; }
+.place .notes-top, .place .notes-hint, .place .note { pointer-events: auto; }
+.place.list #notesBody, .place.row #notesBody { pointer-events: auto; }
+.place .notes-top { padding: 0 0 8px; justify-content: flex-end; }
+.place .notes-top > :first-child { margin-right: auto; }
+.place #placeClose { display: inline-flex; color: var(--muted); }
+.place #pickBtn { background: none; border: 0; padding: 4px 0; color: var(--muted); font-size: 13px; font-weight: 500; text-align: left; }
+.place #pickBtn:hover { color: var(--fg); text-decoration: underline; }
+.place .notes-hint { margin: 0 0 8px; background: var(--card); color: var(--muted); }
+.place .note { margin: 0 0 var(--gap); background: var(--card); border-radius: var(--radius); box-sizing: border-box; }
+.place #notesList > .note:last-child { margin-bottom: 0; }
+.place .note.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.place .note .c-t, .place .note textarea { font-size: 1em; }
+.place .note textarea { font-family: inherit; }
+.place .note .c-h, .place .note .quote { font-size: .87em; }
+.place .note .c-h { flex-wrap: wrap; }
+.place .link { color: var(--link); }
+.place .toggle { font-size: 13px; }
+.place.row #notesCards { display: flex; align-items: flex-start; gap: var(--gap); overflow-x: auto; padding: 1px; }
+.place.row #notesDraft, .place.row #notesList { display: contents; }
+.place.row .note { flex: none; width: min(300px, 100%); margin: 0; }
+.place.margin #notesCards { position: relative; }
+.place.margin .note { position: absolute; left: 1px; right: 1px; margin: 0; transition: top .15s; }
+.place.margin .note.on { z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .place.margin .note { transition: none; } }
 /* a phone: the panel covers the page; while picking, only its top stays, with the hint and Cancel */
 @media (max-width: 640px) { body.notes-on .stage { margin-right: 0; } body.picking #notes { bottom: auto; } body.picking #notesDraft, body.picking #notesList { display: none; } }
 .versions { list-style: none; margin: 0; padding: 0; }

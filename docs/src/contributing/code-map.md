@@ -17,7 +17,7 @@
 | File | What it does |
 |---|---|
 | `mcp.go` | MCP server (streamable HTTP, JSON responses) + the same tools at `/api/v1/tools/<name>` |
-| `guide.go`, `guide_flows.md` | the `guide` tool's docs for agents |
+| `guide.go`, `guide_flows.md`, `guide_comments.md` | the `guide` tool's docs for agents |
 | `upload.go` | the `upload` tool: a one-time curl command whose file becomes the content of a `create` or `rewrite`, or which sends a page with its files |
 | `oauth.go` | OAuth 2.1 authorization server for MCP clients (RFC 9728/8414/7591, PKCE, rotating refresh) |
 | `ops.go` | creating, editing, sharing and restoring, shared by the tools and the browser |
@@ -64,6 +64,7 @@
 | `web/runtime.js` | injected into every artifact: `window.claude.use()` talking to the shell over postMessage |
 | `web/md.js` | the document renderer's touches in the page (contents, diagrams, code), and its comments: selection, highlights, margin cards |
 | `web/pick.js` | injected into every page's frame: picking an element to comment on, and marking those with threads |
+| `web/place.js` | written into pages with `<live-comments>`: says where that place is, for the viewer to draw the comments over it; see [A page's own place for its comments](../internals/placed-comments.md) |
 | `web/live_core.js` | one live text in the browser: its two copies, sync with the server (through the shell), schema and editing. Live documents and the live texts of pages use it |
 | `web/live.js`, `web/live.css` | the live document editor (ProseMirror): toolbar, embeds, cursors, comments |
 | `web/flow.js` | written into pages with `<live-text>`: the boxes, the text that runs through them, and its caret, selection and comments; see [Live text in pages](../internals/flows.md) |

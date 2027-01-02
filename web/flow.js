@@ -775,12 +775,12 @@
     var ns = this.notes().filter(function (n) { var w = f.where(n); return !w.gone && at.pos >= w.from && at.pos <= w.to; });
     if (ns.length) say({ t: 'open', id: ns[(ns.findIndex(function (n) { return n.on; }) + 1) % ns.length].id });
   };
-  Flow.prototype.showNote = function (n) {
+  Flow.prototype.showNote = function (n, near) {
     var w = this.where(n);
     if (w.gone) return;
     if (!w.ranges.length && w.from >= this.end) { this.pin(); w = this.where(n); } // in text that fits nowhere
     var r = w.ranges[0], e = r && (r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement);
-    if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (e) e.scrollIntoView({ block: near ? 'nearest' : 'center', behavior: 'smooth' });
   };
   Flow.prototype.run = function (name) { // a command of the bar
     var f = this, b = this.active;
@@ -802,10 +802,17 @@
     var m = e.data;
     if (!framed || e.source !== parent || !m || m.__vitrine_l !== 1 || m.t === 'ev' || m.t === 're') return; // (a flow's own: live_core.js)
     if (m.t === 'notes') { notes = { list: m.list, show: m.show }; all(function (f) { f.changed(); }); }
-    else if (m.t === 'reveal') notes.list.forEach(function (n) { if (n.id === m.id && flows[n.flow]) flows[n.flow].showNote(n); });
+    else if (m.t === 'reveal') notes.list.forEach(function (n) { if (n.id === m.id && flows[n.flow]) flows[n.flow].showNote(n, m.near); });
     else if (m.t === 'park') park();
     else if (m.t === 'unpark') unpark();
     else if (m.t === 'caret' && flows[m.at]) flows[m.at].goTo(m);
+  });
+  // where the threads' words are, for those drawn beside them (place.js)
+  (window.__vitrine_where = window.__vitrine_where || []).push(function (fn) {
+    notes.list.forEach(function (n) {
+      var w = flows[n.flow] && flows[n.flow].where(n);
+      if (w && w.ranges.length) fn(n.id, w.ranges[0].getBoundingClientRect().top);
+    });
   });
   // park: a new version of the page is ready to take this one's place. Not
   // while an edit is on its way to the server, or someone is typing: the

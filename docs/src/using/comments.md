@@ -9,6 +9,9 @@ of a page.
 **On a page**, open the comments panel and click **Comment on an element**. The element under the pointer gets an outline. Press ↑
 to choose the larger element around it, ↓ to go back, and Esc to stop. Click, and write your comment in the panel.
 
+A page can also [show its comments in its own layout](placed-comments.md), for example in a margin beside the text. The panel then
+stays closed.
+
 A comment and its replies are a **thread**. Everybody who may comment sees it immediately. The person who started a thread, and
 people with edit access, can **resolve** it. It is then hidden, and **Show resolved** brings it back.
 

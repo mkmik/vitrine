@@ -65,6 +65,26 @@ var (
 	rawRuntimeSrc = sync.OnceValue(func() string { return readScripts("harden.js", "runtime-raw.js") })
 )
 
+// placeSrc is what says where the viewer draws a page's comments, for a page
+// that has a place for them, <live-comments>. Outside the viewer there are none.
+var (
+	placeSrc  = sync.OnceValue(func() string { return readScripts("place.js") })
+	placeNone = "</script><style>live-comments{display:none!important}</style><script>"
+)
+
+// placeJS goes after the runtime of a page with that html. The name may be in
+// a script that makes the element, so it is looked for anywhere. files: the page
+// has some, and one of them may make it.
+func placeJS(html, mode string, files bool) string {
+	if !files && !strings.Contains(strings.ToLower(html), "live-comments") {
+		return ""
+	}
+	if mode != "frame" {
+		return placeNone
+	}
+	return "</script><script>" + placeSrc()
+}
+
 // flowSrc is what runs the live texts of a page (flows.go).
 var flowSrc = sync.OnceValue(func() string { return readScripts("pm.js", "live_model.js", "live_core.js", "flow.js") })
 
@@ -368,7 +388,7 @@ func (s *Server) serveContent(w http.ResponseWriter, a *Artifact, n int, html, m
 		w.Write([]byte(markdownPage(a.Title, html, nonce)))
 		return
 	}
-	js := s.runtimeJS(mode, y)
+	js := s.runtimeJS(mode, y) + placeJS(html, mode, files != "")
 	if flows, err := s.flowJS(a, n); err != nil {
 		unavailable(w, err)
 		return

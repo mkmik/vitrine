@@ -75,7 +75,7 @@
   }
   // like a browser's inspector: the element under the pointer (hov), or the
   // one up steps around it (the arrow keys). Over an item it starts there.
-  var hov = null, up = 0;
+  var hov = null, up = 0, taken = null; // taken: what was picked last
   function under(e) {
     var t = e.target;
     if (!t || t.nodeType !== 1 || layer && layer.contains(t)) return null;
@@ -161,7 +161,7 @@
       t = cur();
       if (!t) return;
       var p = anchor(t), u = unit(t);
-      stop(false);
+      stop(false); taken = u.els[0];
       send({ t: 'picked', v: V, at: p.at, a: p.a, k: u.k, quote: u.k ? u.els.map(text).filter(Boolean).join(' ').slice(0, 1000) || u.k : words(t) });
     }, true);
   });
@@ -225,8 +225,16 @@
     else if (m.t === 'marks' && Array.isArray(m.marks)) { marks = m.marks; build(); }
     else if (m.t === 'reveal') {
       var f = find(m), t = f && f.els[0];
-      if (t) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (t) t.scrollIntoView({ block: m.near ? 'nearest' : 'center', behavior: 'smooth' });
     }
+  });
+  // where the threads are, for those drawn beside them (place.js): fn(id, top), '' for the one being written
+  (W.__vitrine_where = W.__vitrine_where || []).push(function (fn) {
+    if (taken && taken.isConnected) fn('', taken.getBoundingClientRect().top);
+    marks.forEach(function (m) {
+      var f = find(m), r = f && around(f.els);
+      if (r) (m.ids || []).forEach(function (id) { fn(id, r.top); });
+    });
   });
   // n: elements with ordinals (none: the server gave the page none)
   function ready() { send({ t: 'ready', v: V, n: D.querySelectorAll('[' + AT + ']').length }); }
