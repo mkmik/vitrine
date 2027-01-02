@@ -11,7 +11,7 @@
 
 ## Agents
 
-- **Comments on documents** are not visible to agents. Those on HTML pages are.
+- **Answering comments.** Agents can read comments, but not reply to them or resolve them.
 - **Limited tokens.** A token can do everything that its owner can.
 
 ## People

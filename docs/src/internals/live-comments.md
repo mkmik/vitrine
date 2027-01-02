@@ -17,7 +17,12 @@ When you add a comment, the editor first waits until your own edits have reached
 then knows both characters. It checks that they are there and in the right order, and copies the words
 itself, so nobody can claim that a comment was about other words.
 
-The editor, and not the server, finds the place of every comment again after every change. A
+In the browser the editor, and not the server, finds the place of every comment again after every change. A
 saved version of a live document shows no comments.
 
-Code: `notesWhere` in `web/live.js`, `comments.go`.
+For an agent the server does it. `read` lists the open comments with the words they were written on, the id of the block
+they are in, and the words as they are now if they changed. The agent can name that block in `update`. If `read` is asked for one
+block, or for blocks with some words, it lists only the comments on those. With `since_rev` it lists all of them, because a new comment
+doesn't change the rev. With `at_rev` it lists none: the comments are about the text as it is now.
+
+Code: `notesWhere` in `web/live.js`, `liveThreads` in `comments.go`.

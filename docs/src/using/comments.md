@@ -35,8 +35,12 @@ keep it there. If an agent removes the element, vitrine tells the agent which co
 
 ## What an agent sees
 
-When an agent reads an HTML page, it gets the open comments with it, except those whose element or words are gone. You can comment
-on five things in a dashboard and then tell the agent to go through the comments. An agent of somebody who may only view the page
+When an agent reads a page or a document, it gets the open comments with it, except those whose element or words are gone. You can
+comment on five things in a report and then tell the agent to go through the comments. For each one it sees who wrote what, the
+words it is about, where they are, and what they say now if they changed. An agent of somebody who may only view the artifact
 doesn't get them.
 
-This doesn't work for documents yet. There you have to tell the agent what the comments say, or edit the text yourself.
+The agent can't reply or resolve. It changes the text, and you resolve the thread when you are happy with it.
+
+Old versions are different. An agent that reads an old version of a page or a markdown document gets the comments that were already
+written then. A saved version of a live document has none.

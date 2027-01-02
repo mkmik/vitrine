@@ -105,6 +105,9 @@ with sync_playwright() as p:
         wait_for(lambda: f.locator(".mermaid svg").count() == 1, 15)
         ok = comment(pg, "Seals sleep", eng.name + " was here")
         check(bool(ok), eng.name + ": comment from a selection")
+        line = MD.split("\n").index("Seals sleep on the ice.") + 1
+        check(any((t["words"], t["line"], t["comments"][0]["body"]) == ("Seals sleep", line, eng.name + " was here")
+                  for t in tool("read", id=aid)["result"].get("comments", [])), eng.name + ": an agent reads the thread")
         check(wait_for(lambda: "Seals sleep" in marked(f, "vc-on")), eng.name + ": highlight on the server's span: %s" % marked(f, "vc-on"))
         f.locator(".vc-card.on .vc-i[aria-label='Edit']").click()
         f.locator(".vc-edit textarea").fill(eng.name + " changed it")
@@ -329,6 +332,10 @@ with sync_playwright() as p:
         pg.goto(BASE + "/auth/login?email=marko@test&next=/a/" + lid)
         f = live_frame(pg)
         check(bool(f) and bool(comment_f(f, "Seals sleep", eng.name + " was here")), eng.name + ": live: comment from a selection")
+        res = tool("read", id=lid, find="Seals sleep")
+        ts = res["result"].get("comments", [])
+        check([(t["words"], t["comments"][0]["body"]) for t in ts] == [("Seals sleep", eng.name + " was here")]
+              and '<b id="%s"' % ts[0]["block"] in res["document"], eng.name + ": live: an agent reads the thread: %r" % ts)
         check(wait_for(lambda: lmarked(f, "vc-on") == ["Seals sleep"]), eng.name + ": live: highlight on its words: %s" % lmarked(f, "vc-on"))
         f.locator(".vc-card.on .vc-i[aria-label='Delete thread']").click()
         f.locator(".vc-card.on .vc-i[aria-label='Delete thread']").click()

@@ -251,7 +251,7 @@ func toolDefs() []map[string]any {
 				"flows":        map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": `HTML pages only: the first words of the page's live texts, as markdown by flow name, e.g. {"story": "# Title\n\nText…"} for <live-text flow="story"></live-text>. People edit them in the page. See guide topic flows.`},
 				"live":         map[string]any{"type": "boolean", "description": "With markdown: a live document, the default for new writing: people edit and comment on it together, you change it with update, and ```embed blocks run interactive HTML. Leave it out only to host markdown made elsewhere as it is. See guide topic live."},
 			})},
-		{"name": "read", "description": "Read an artifact: its kind (html, markdown or live), the content of its head (or a given version), the head version, title and capabilities. Call this when the user pastes a link, and before editing an artifact you did not just write. A live document comes as blocks with ids and hashes, as it is this moment (rev); the options below apply to live documents only.",
+		{"name": "read", "description": "Read an artifact: its kind (html, markdown or live), the content of its head (or a given version), the head version, title, capabilities and the open comment threads people wrote on it (comments). Call this when the user pastes a link, and before editing an artifact you did not just write. A live document comes as blocks with ids and hashes, as it is this moment (rev); the options below apply to live documents only.",
 			"inputSchema": schema(map[string]any{"id": idArg, "version": num("Optional version; default the head (for a live document: as it is now)."),
 				"flow":      str("HTML pages: read this live text of the page (reading the page lists them), as a live document is read."),
 				"path":      str("HTML pages: read this text file of the page, e.g. js/app.js (reading the page lists its files)."),
@@ -480,7 +480,15 @@ func (s *Server) runTool(p *Principal, ms *mcpSession, name string, a toolArgs) 
 			if a.AtRev != nil && acc.Level < lvEdit {
 				return toolError("not_permitted", "at_rev shows the document's history, which needs edit access", nil)
 			}
-			sum, doc, err := s.liveRead(flowKey(art.ID, a.Flow), a.liveReadArgs)
+			// Read before the text is: then it has every character they are on.
+			// Not with at_rev: they are about the text as it is now.
+			var cs []Comment
+			if mayComment(acc) && a.AtRev == nil {
+				if cs, err = s.st.comments(art.ID); err != nil {
+					return errResult(err)
+				}
+			}
+			sum, doc, err := s.liveRead(flowKey(art.ID, a.Flow), a.liveReadArgs, cs...)
 			if err == nil && a.Flow != "" {
 				err = s.flowNow(art.ID, acc, a.Flow)
 			}
@@ -544,8 +552,13 @@ func (s *Server) runTool(p *Principal, ms *mcpSession, name string, a toolArgs) 
 		} else if shown != art.Head {
 			out["note"] = fmt.Sprintf("This is version %d; the head is %d. Edits must use base_version %d.", shown, art.Head, art.Head)
 		}
-		if art.Kind == kindHTML && mayComment(acc) {
-			ts, err := s.pageThreads(art, acc, shown)
+		if art.Kind != kindLive && mayComment(acc) { // (a saved version of a live document has none)
+			var ts []agentThread
+			if art.Kind == kindHTML {
+				ts, err = s.pageThreads(art, acc, shown)
+			} else {
+				ts, err = s.docThreads(art, shown, html)
+			}
 			if err != nil {
 				return errResult(err)
 			}

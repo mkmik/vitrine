@@ -1144,8 +1144,10 @@ type liveReadArgs struct {
 }
 
 // liveRead writes the document for an agent: one line per block,
-// <b id=... h=...>markdown</b>, inside <doc rev=...>.
-func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, error) {
+// <b id=... h=...>markdown</b>, inside <doc rev=...>. cs are the comments to
+// list with it, for a reader who may see them: of these, the open threads on
+// this text (with block or find, on the blocks shown).
+func (s *Server) liveRead(id string, ra liveReadArgs, cs ...Comment) (map[string]any, string, error) {
 	d, err := s.liveLock(id)
 	if err != nil {
 		return nil, "", err
@@ -1180,6 +1182,10 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 	var w strings.Builder
 	fmt.Fprintf(&w, "<doc rev=\"%d\" blocks=\"%d\">\n", rev, len(bs))
 	shown, found := 0, false
+	var in map[int]bool // the blocks whose threads to list; nil: all
+	if ra.Block != "" || ra.Find != "" {
+		in = map[int]bool{}
+	}
 	find := strings.ToLower(unescapeB(ra.Find)) // as update's (escapeB)
 	for i := range bs {
 		b := &bs[i]
@@ -1195,6 +1201,9 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 		found = true
 		if find != "" && !strings.Contains(strings.ToLower(b.findable()), find) {
 			continue
+		}
+		if in != nil {
+			in[i] = true // though it is the same as at since_rev: a comment doesn't change its block
 		}
 		if existed && was == h {
 			continue
@@ -1222,7 +1231,13 @@ func (s *Server) liveRead(id string, ra liveReadArgs) (map[string]any, string, e
 	if ra.Block != "" && !found {
 		return nil, "", &opError{Code: "block_gone", Msg: "no block " + ra.Block}
 	}
-	return map[string]any{"rev": rev, "blocks": len(bs), "listed": shown}, w.String(), nil
+	out := map[string]any{"rev": rev, "blocks": len(bs), "listed": shown}
+	_, flow, _ := strings.Cut(id, "/")
+	cs = slices.DeleteFunc(cs, func(c Comment) bool { return c.Parent == "" && c.Flow != flow }) // (a reply doesn't say its thread's flow)
+	if ts := liveThreads(m, bs, cs, in); len(ts) > 0 {
+		out["comments"] = ts
+	}
+	return out, w.String(), nil
 }
 
 // liveUpdate runs an agent's update steps, all or none, and returns what each wrote.

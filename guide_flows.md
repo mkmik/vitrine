@@ -9,7 +9,7 @@ everyone else who sees the page reads it as it changes.
 You own the layout, they own the words. Never put the text in the HTML: pass it as markdown.
 - `create(html, flows: {"story": "# Title\n\nFirst paragraph…"})`: the page and its first words.
 - `read(id)`: the HTML, and a list of its flows. `read(id, flow: "story")`: the words now, one line
-  per block with its id, as a live document reads.
+  per block with its id, as a live document reads, with the open comments on them.
 - `update(id, flow: "story", ops: […])`: changes words while people type, with the steps of a live
   document (topic live). `rewrite(id, flow: "story", markdown, base_version = the rev you read)`
   replaces them all; what stays the same keeps its comments.

@@ -684,6 +684,150 @@ func TestLiveComments(t *testing.T) {
 	})
 }
 
+// Agents read the open threads on a document with it, if their person may comment.
+func TestAgentsReadDocComments(t *testing.T) {
+	each(t, func(t *testing.T, st *Store) {
+		s, owner := liveServer(t, st)
+		bob, carol, dave := mkUser(t, st, "bob"), mkUser(t, st, "carol"), mkUser(t, st, "dave")
+		agent := func(u *User) *Principal { return &Principal{User: u, Label: "agent:Claude"} }
+		p := agent(owner)
+		share := func(id string) {
+			must(t, st.setGrant(id, Grant{Audience: "email:bob@example.com", Level: "interact"}))
+			must(t, st.setGrant(id, Grant{Audience: "email:carol@example.com", Level: "view"}))
+			must(t, st.setGrant(id, Grant{Audience: "email:dave@example.com", Level: "interact", Pinned: 1}))
+		}
+		add := func(aid string, c Comment) string {
+			t.Helper()
+			c.AuthorID = bob.ID
+			must(t, st.addComment(aid, &c))
+			return c.ID
+		}
+		// what read lists, a line per thread: where, words, now, and who said what
+		read := func(p *Principal, args map[string]any) string {
+			t.Helper()
+			out, _, isErr := call(t, s, p, "read", args)
+			if isErr {
+				t.Fatalf("read %v: %v", args, out)
+			}
+			var got []string
+			cs, _ := out["comments"].([]any)
+			for _, c := range cs {
+				m := c.(map[string]any)
+				ln := ""
+				for _, k := range []string{"line", "block", "last_block", "flow", "words", "now"} {
+					if m[k] != nil {
+						ln += fmt.Sprintf("%s=%v ", k, m[k])
+					}
+				}
+				if (m["changed"] == true) != (m["now"] != nil) {
+					t.Fatalf("changed without now, or now without changed: %v", m)
+				}
+				for _, x := range m["comments"].([]any) {
+					ln += fmt.Sprintf("[%v: %v]", x.(map[string]any)["author"], x.(map[string]any)["body"])
+				}
+				got = append(got, ln)
+			}
+			return strings.Join(got, "\n")
+		}
+		is := func(what, got string, want ...string) {
+			t.Helper()
+			if w := strings.Join(want, "\n"); got != w {
+				t.Fatalf("%s:\n%s\nwant:\n%s", what, got, w)
+			}
+		}
+
+		// a markdown document
+		v1 := "# Doc\n\nThe walrus eats **clams** daily.\n\nSeals nap.\n\nBears fish.\n"
+		a, _, err := s.opCreate(p, kindMarkdown, "Doc", "", v1, nil)
+		must(t, err)
+		share(a.ID)
+		id := map[string]any{"id": a.ID}
+		is("no comments", read(p, id))
+		on := func(src, words string, v int, body string) string {
+			i := strings.Index(src, words)
+			return add(a.ID, Comment{Body: body, Version: v, Start: i, End: i + len(words), Quote: strings.ReplaceAll(words, "**", "")})
+		}
+		on(v1, "Bears fish", 1, "all of them?")
+		clams := on(v1, "eats **clams**", 1, "why clams?")
+		add(a.ID, Comment{Body: "they are tasty", Parent: clams})
+		on(v1, "Seals nap", 1, "drop this")
+		done := on(v1, "walrus", 1, "done")
+		add(a.ID, Comment{Body: "yes", Parent: done})
+		must(t, st.resolveComment(a.ID, done, true))
+		onV1 := []string{"line=3 words=eats clams [Bob: why clams?][Bob: they are tasty]", "line=5 words=Seals nap [Bob: drop this]", "line=7 words=Bears fish [Bob: all of them?]"}
+		is("v1", read(p, id), onV1...)
+		v2 := "# Doc\n\nIntro.\n\nThe walrus eats **fresh clams** daily.\n\nBears fish.\n"
+		_, _, err = s.opRewrite(p, a.ID, 1, kindMarkdown, v2, nil, nil)
+		must(t, err)
+		on(v2, "Intro", 2, "short")
+		onV2 := []string{"line=3 words=Seals nap now=Intro. [Bob: drop this]", "line=3 words=Intro [Bob: short]", "line=5 words=eats clams now=eats fresh clams [Bob: why clams?][Bob: they are tasty]", "line=7 words=Bears fish [Bob: all of them?]"}
+		is("v2", read(p, id), onV2...)
+		is("an old version: as it was on it, without later threads", read(p, map[string]any{"id": a.ID, "version": 1}), onV1...)
+		is("a commenter's agent", read(agent(bob), id), onV2...)
+		_, _, err = s.opRewrite(p, a.ID, 2, kindMarkdown, strings.Replace(v2, "Intro.\n\n", "", 1), nil, nil)
+		must(t, err)
+		is("without the words of two", read(p, id), "line=3 words=eats clams now=eats fresh clams [Bob: why clams?][Bob: they are tasty]", "line=5 words=Bears fish [Bob: all of them?]")
+		is("a viewer's agent", read(agent(carol), id))
+		is("one pinned to a version", read(agent(dave), id))
+
+		// a live document
+		l, _, err := s.opCreate(p, kindLive, "Live", "", "# Doc\n\nThe walrus eats clams.\n\nSeals nap.\n", nil)
+		must(t, err)
+		share(l.ID)
+		id = map[string]any{"id": l.ID}
+		blocks := func(key string) []lblock {
+			d, err := s.liveLock(key)
+			must(t, err)
+			defer d.mu.Unlock()
+			return d.m.blocks()
+		}
+		onLive := func(key string, b1 int, w1 string, b2 int, w2, body string) string {
+			aid, flow, _ := strings.Cut(key, "/")
+			bs := blocks(key)
+			i, j := strings.Index(bs[b1].text(), w1), strings.Index(bs[b2].text(), w2)+len(w2)-1
+			x, y := bs[b1].chars[i].id, bs[b2].chars[j].id
+			d, err := s.liveLock(key)
+			must(t, err)
+			q, _ := d.m.span(x, y)
+			d.mu.Unlock()
+			return add(aid, Comment{Body: body, A: x.String(), B: y.String(), Quote: q, Flow: flow})
+		}
+		bs := blocks(l.ID)
+		b0, b1, b2 := bs[0].id.String(), bs[1].id.String(), bs[2].id.String()
+		onLive(l.ID, 2, "Seals", 2, "nap", "drop this")
+		clams = onLive(l.ID, 1, "eats", 1, "clams", "why clams?")
+		add(l.ID, Comment{Body: "they are tasty", Parent: clams})
+		onLive(l.ID, 0, "Doc", 1, "The", "a better title?")
+		must(t, st.resolveComment(l.ID, onLive(l.ID, 1, "walrus", 1, "walrus", "done"), true))
+		title := "block=" + b0 + " last_block=" + b1 + " words=Doc\nThe [Bob: a better title?]"
+		why := "block=" + b1 + " words=eats clams [Bob: why clams?][Bob: they are tasty]"
+		drop := "block=" + b2 + " words=Seals nap [Bob: drop this]"
+		is("live", read(p, id), title, why, drop)
+		is("live, a commenter's agent", read(agent(bob), id), title, why, drop)
+		is("live, a viewer's agent", read(agent(carol), id))
+		is("live, one pinned to a version", read(agent(dave), id))
+		is("live, one block", read(p, map[string]any{"id": l.ID, "block": b2}), drop)
+		is("live, a block that a thread ends in", read(p, map[string]any{"id": l.ID, "block": b1, "since_rev": 0}), title, why)
+		is("live, blocks with some words", read(p, map[string]any{"id": l.ID, "find": "SEALS"}), drop)
+		is("live, nothing new", read(p, map[string]any{"id": l.ID, "since_rev": 0}), title, why, drop)
+		is("live, as it was", read(p, map[string]any{"id": l.ID, "at_rev": 0}))
+		is("live, a saved version", read(p, map[string]any{"id": l.ID, "version": 1}))
+		// words added, the first one deleted, all deleted
+		_, err = s.liveUpdate(p, l.ID, []UpdateOp{{Op: "replace", Find: "eats clams", With: ptr("eats fresh clams")}, {Op: "delete", Find: "Seals "}, {Op: "delete", Find: "The "}, {Op: "delete", Find: "Doc"}})
+		must(t, err)
+		is("live, changed", read(p, id), "block="+b1+" words=eats clams now=eats fresh clams [Bob: why clams?][Bob: they are tasty]", "block="+b2+" words=Seals nap now=nap [Bob: drop this]")
+
+		// a live text of a page: its own threads only, with their replies
+		pg, _, err := s.opCreatePage(p, kindHTML, "Page", "", flowPage, map[string]string{"story": "The walrus eats clams.\n", "notes": "Seals nap.\n"}, nil)
+		must(t, err)
+		clams = onLive(pg.ID+"/story", 0, "clams", 0, "clams", "why clams?")
+		add(pg.ID, Comment{Body: "they are tasty", Parent: clams})
+		onLive(pg.ID+"/notes", 0, "nap", 0, "nap", "when?")
+		is("a flow", read(p, map[string]any{"id": pg.ID, "flow": "story"}), "block=0.0 flow=story words=clams [Bob: why clams?][Bob: they are tasty]")
+		is("the page", read(p, map[string]any{"id": pg.ID}), "flow=notes words=nap [Bob: when?]", "flow=story words=clams [Bob: why clams?][Bob: they are tasty]")
+	})
+}
+
 func mkUser(t *testing.T, st *Store, name string) *User {
 	t.Helper()
 	u, err := st.upsertUser("dev|"+name, name+"@example.com", strings.ToUpper(name[:1])+name[1:])
