@@ -14,7 +14,7 @@ is here for people who want to know what an agent can do, or who write scripts.
 | `create` | makes an artifact: `html` for a page, `markdown` for a markdown document, `markdown` with `live: true` for a live document |
 | `list` | lists your artifacts and those shared with you, newest first |
 | `search` | finds words in titles, descriptions and content |
-| `read` | returns the content, and for a page also its files and open comments |
+| `read` | returns the content and the [open comments](comments.md#what-an-agent-sees), and for a page also its files |
 
 **Changing**
 

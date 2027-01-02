@@ -48,8 +48,8 @@ sign-in, or send data to a server of its choice.
   images yet.
 - **It sends no email.** You see new comments when you open the document. If somebody asks for
   access, you see that the next time you open vitrine.
-- **It is not finished.** For example, agents can read the comments on a web page, but not
-  yet those on a document. [What is missing](status.md) has the list.
+- **It is not finished.** For example, agents can read comments, but not yet reply to them.
+  [What is missing](status.md) has the list.
 
 ## Similar tools
 

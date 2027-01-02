@@ -765,27 +765,75 @@ func (s *Server) placeInFlows(a *Artifact, acc Access, cs []Comment) error {
 	return nil
 }
 
-// pageThread is an open thread on an html page, as an agent reads it.
-type pageThread struct {
-	ID       string        `json:"id"`                // in the data-vitrine-comment of the element it is on
-	Flow     string        `json:"flow,omitempty"`    // or: it is on words of this live text of the page
-	Words    string        `json:"words,omitempty"`   // the words it was written on
-	Changed  bool          `json:"changed,omitempty"` // they read otherwise now
-	Element  string        `json:"element,omitempty"`
-	Key      string        `json:"key,omitempty"`    // it is on the item the page's script draws with this data-vitrine-key
-	Inside   string        `json:"inside,omitempty"` // it is on an element the page's script made in that one: this CSS selector from it
-	Comments []pageComment `json:"comments"`
+// agentThread is an open thread, as an agent reads it.
+type agentThread struct {
+	ID        string         `json:"id"`                   // on a page: in the data-vitrine-comment of the element it is on
+	Flow      string         `json:"flow,omitempty"`       // on a page, or: it is on words of this live text of it
+	Block     string         `json:"block,omitempty"`      // in a live document or text: the block its words begin in
+	LastBlock string         `json:"last_block,omitempty"` // and the one they end in, if that is another
+	Line      int            `json:"line,omitempty"`       // in a markdown document: the line of the markdown its words begin on, from 1
+	Words     string         `json:"words,omitempty"`      // the words it was written on
+	Changed   bool           `json:"changed,omitempty"`    // they read otherwise now
+	Now       string         `json:"now,omitempty"`        // changed, in a document: how they read now (the first maxQuote characters)
+	Element   string         `json:"element,omitempty"`
+	Key       string         `json:"key,omitempty"`    // it is on the item the page's script draws with this data-vitrine-key
+	Inside    string         `json:"inside,omitempty"` // it is on an element the page's script made in that one: this CSS selector from it
+	Comments  []agentComment `json:"comments"`
+	pos       int            // where it is in its document, page or flow: what they are listed by
 }
 
-type pageComment struct {
+type agentComment struct {
 	Author string `json:"author"`
 	Body   string `json:"body"`
 	At     int64  `json:"created_at"`
 }
 
+// isOpen: c starts a thread that is not resolved.
+func isOpen(c Comment) bool { return c.Parent == "" && c.Resolved == 0 }
+
+// agentThreads lists the open threads of cs that place finds a place for
+// (nil: it has none), with their replies, in the order they are in the text.
+func agentThreads(cs []Comment, place func(c Comment) *agentThread) []agentThread {
+	by := map[string]*agentThread{}
+	var ts []*agentThread
+	for _, c := range cs {
+		if !isOpen(c) {
+			continue
+		}
+		if t := place(c); t != nil {
+			t.ID = c.ID
+			by[c.ID], ts = t, append(ts, t)
+		}
+	}
+	for _, c := range cs {
+		if t := by[cmp.Or(c.Parent, c.ID)]; t != nil {
+			t.Comments = append(t.Comments, agentComment{c.Author, c.Body, c.CreatedAt})
+		}
+	}
+	slices.SortStableFunc(ts, func(a, b *agentThread) int {
+		return cmp.Or(cmp.Compare(a.Flow, b.Flow), cmp.Compare(a.pos, b.pos))
+	})
+	out := make([]agentThread, len(ts))
+	for i, t := range ts {
+		out[i] = *t
+	}
+	return out
+}
+
+// reads says what the words of t are now.
+func (t *agentThread) reads(now string) {
+	if t.Changed = now != t.Words; !t.Changed {
+		return
+	}
+	if r := []rune(now); len(r) > maxQuote {
+		now = string(r[:maxQuote]) + "…"
+	}
+	t.Now = now
+}
+
 // pageThreads lists the open threads on version n of page a: on its elements,
 // in the order they are in the page, then on its live texts as they are now.
-func (s *Server) pageThreads(a *Artifact, acc Access, n int) ([]pageThread, error) {
+func (s *Server) pageThreads(a *Artifact, acc Access, n int) ([]agentThread, error) {
 	cs, err := s.st.comments(a.ID)
 	if err != nil {
 		return nil, err
@@ -797,37 +845,109 @@ func (s *Server) pageThreads(a *Artifact, acc Access, n int) ([]pageThread, erro
 	if err := s.placeInFlows(a, acc, cs); err != nil {
 		return nil, err
 	}
-	by := map[string]*pageThread{}
-	var roots []Comment
-	for _, c := range cs {
-		if c.Parent != "" || c.Resolved != 0 {
-			continue
-		}
-		if _, ok := els[c.ID]; ok && c.Flow == "" {
-			by[c.ID] = &pageThread{ID: c.ID, Element: c.Quote, Key: c.B, Inside: c.A}
-			roots = append(roots, c)
+	return agentThreads(cs, func(c Comment) *agentThread {
+		if at, ok := els[c.ID]; ok && c.Flow == "" {
+			return &agentThread{Element: c.Quote, Key: c.B, Inside: c.A, pos: at}
 		} else if c.Flow != "" && !c.Gone {
-			by[c.ID] = &pageThread{ID: c.ID, Flow: c.Flow, Words: c.Quote, Changed: c.Changed}
-			roots = append(roots, c)
+			return &agentThread{Flow: c.Flow, Words: c.Quote, Changed: c.Changed}
+		}
+		return nil
+	}), nil
+}
+
+// docThreads lists the open threads on version n of a markdown document,
+// whose markdown is src. Those whose words are gone from it are left out, as
+// are those written on a later version.
+func (s *Server) docThreads(a *Artifact, n int, src string) ([]agentThread, error) {
+	all, err := s.st.comments(a.ID)
+	if err != nil {
+		return nil, err
+	}
+	var cs []Comment // the replies too: agentThreads drops those of no thread here
+	open := false
+	for _, c := range all {
+		if c.Parent != "" || isOpen(c) && c.Version <= n {
+			cs, open = append(cs, c), open || c.Parent == ""
 		}
 	}
+	if !open { // nothing to render the document for
+		return nil, nil
+	}
+	if err := s.st.placeAll(a.ID, n, cs); err != nil {
+		return nil, err
+	}
+	page, err := s.st.page(a.ID, n)
+	if err != nil {
+		return nil, err
+	}
+	return agentThreads(cs, func(c Comment) *agentThread {
+		if c.Gone {
+			return nil
+		}
+		t := &agentThread{Words: c.Quote, pos: c.Span[0]}
+		t.reads(string(utf16.Decode(page.text[c.Span[0]:c.Span[1]])))
+		if from, _, ok := page.source(c.Span[0], c.Span[1]); ok {
+			t.Line = 1 + strings.Count(src[:from], "\n")
+		}
+		return t
+	}), nil
+}
+
+// liveThreads lists the open threads of cs on live text m, whose blocks are
+// bs: those with words in a block that shown has (nil: in any). Those whose
+// words are all deleted are left out.
+func liveThreads(m *LModel, bs []lblock, cs []Comment, shown map[int]bool) []agentThread {
+	var ends [][2]lid
+	idx := map[string]int{} // thread id: its place in ends
 	for _, c := range cs {
-		id := c.Parent
-		if id == "" {
-			id = c.ID
-		}
-		if t := by[id]; t != nil {
-			t.Comments = append(t.Comments, pageComment{c.Author, c.Body, c.CreatedAt})
+		a, ok := parseLID(c.A)
+		b, ok2 := parseLID(c.B)
+		if isOpen(c) && ok && ok2 {
+			idx[c.ID] = len(ends)
+			ends = append(ends, [2]lid{a, b})
 		}
 	}
-	slices.SortStableFunc(roots, func(a, b Comment) int {
-		return cmp.Or(cmp.Compare(a.Flow, b.Flow), els[a.ID]-els[b.ID])
+	if len(ends) == 0 {
+		return nil
+	}
+	ends = m.visibleEnds(ends)
+	type place struct{ block, pos int }
+	at := map[lid]place{}
+	for _, e := range ends {
+		at[e[0]], at[e[1]] = place{}, place{}
+	}
+	pos := 0
+	for i := range bs {
+		for _, ch := range bs[i].chars {
+			if _, ok := at[ch.id]; ok {
+				at[ch.id] = place{i, pos}
+			}
+			pos++
+		}
+	}
+	return agentThreads(cs, func(c Comment) *agentThread {
+		i, ok := idx[c.ID]
+		if !ok || ends[i] == ([2]lid{}) {
+			return nil
+		}
+		first, last := at[ends[i][0]], at[ends[i][1]]
+		if shown != nil {
+			in := false
+			for b := first.block; b <= last.block && !in; b++ {
+				in = shown[b]
+			}
+			if !in {
+				return nil
+			}
+		}
+		t := &agentThread{Flow: c.Flow, Block: bs[first.block].id.String(), Words: c.Quote, pos: first.pos}
+		if last.block != first.block {
+			t.LastBlock = bs[last.block].id.String()
+		}
+		now, _ := m.span(ends[i][0], ends[i][1])
+		t.reads(now)
+		return t
 	})
-	out := []pageThread{}
-	for _, c := range roots {
-		out = append(out, *by[c.ID])
-	}
-	return out, nil
 }
 
 // commentBody is a comment's words as sent, trimmed; "" after answering 400 when there are none or too many.

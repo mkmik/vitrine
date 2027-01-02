@@ -63,7 +63,7 @@ An artifact has a stable id and link (https://<host>/a/<id>), a linear version h
 
 Tools:
 - create(title, html | markdown, live?, flows?, description?, capabilities?) -> id, url, kind, version 1. Give the user the url.
-- read(id or url, version?, flow?, path?) -> kind, current content (HTML or markdown text) + head version; for a page with files, their list, or with path a text one. Always read before editing an artifact you did not just write.
+- read(id or url, version?, flow?, path?) -> kind, current content (HTML or markdown text) + head version, and under comments the open threads people wrote on it; for a page with files, their list, or with path a text one. Always read before editing an artifact you did not just write.
 - update(id, ops, flow?) -> changes a live document, or a live text of a page (flow), while people type (topics live, flows).
 - edit(id, base_version, edits[{old_text,new_text}], path?) -> each old_text must match exactly once; all-or-nothing. path: in that text file of a page. Not for live documents.
 - rewrite(id, base_version, html | markdown) -> whole new content, same kind as before. For a live document base_version is the rev of your read.
@@ -190,6 +190,7 @@ Supported (GitHub-flavored): headings (each gets an anchor id; 3+ h2/h3 get a co
 Raw HTML is allowed for formatting (<details>, <kbd>, <sub>, <br>, <mark>); anything else (script, style, link, meta, iframe, form, event handlers, inline style) is stripped: a document has no runtime and no capabilities. Need interactivity? Make a live document with embeds, or an html page.
 
 Editing: edit's old_text/new_text work on the markdown text, so small changes are cheap; rewrite replaces the whole document. Readers' open views reload in place and keep their scroll position.
+Comments: read lists the open threads under comments, in the order of the text: words (what the thread was written on, as the page shows it, without markdown syntax), line (where that begins in the markdown, from 1), and changed with now when those words read otherwise now. A thread whose words are gone is not listed. Threads follow their words from version to version, so change what a comment asks for with a small edit, and leave the rest as it is. Only people can reply to a thread or resolve it: tell the user which ones you dealt with.
 Links between artifacts: use their full https URL.`
 
 const guideLive = `# live documents
@@ -204,6 +205,7 @@ read gives it as blocks, one per line, as it is this moment:
 <b id="sk2m9x4q1.7" h="9f8e7d6c">The first paragraph, with **bold**.</b>
 </doc>
 id names a block for good (it survives edits around it), except 0.0, which is always the first block: inserting before it or deleting it moves 0.0 to the new first block. h is a hash of the block's content; rev counts every change. In all a live document's markdown that tools give you (read, update's results and errors), </b> shows as <\/b> (and <\/b> as <\\/b>); update, rewrite and create (live) take one backslash off, so what you copy from there goes back as it was. Options: outline (long blocks cut short), block (one id), find (blocks containing words), since_rev (only blocks changed since then, plus <gone id/> for deleted ones), at_rev (the document as it was; needs edit access).
+Comments: read also lists the open threads people wrote on its words, under comments, in the order of the text: words (what the thread was written on), block (the id of the block they are in; last_block if they end in another), and changed with now when those words read otherwise now. With block or find only those on the blocks it finds; a new comment doesn't change rev, and since_rev lists all open threads. A thread whose words are all deleted is not listed. Change what a comment asks for with replace on the words (find) rather than on whole blocks, so that threads keep their place. Only people can reply to a thread or resolve it: tell the user which ones you dealt with.
 
 update(id, ops) runs steps in order, all or none. It needs no base_version: others may type anywhere else meanwhile.
 - {"op":"replace","find":"old words","with":"new words"}: words inside one block, as people see them (no markdown syntax). find must occur once, or pass nth (1 = first). The new words keep the marks of the first word replaced.

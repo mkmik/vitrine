@@ -78,6 +78,12 @@ The browser and the server must agree on the page's text, down to the last chara
 Some characters are not in the markdown at all, such as the number of a footnote. A comment can include them, but not
 start or end on one.
 
+## What agents get
+
+`read` lists the open comments that have a place in the version it returns. An agent sees the markdown and not the page, so each
+comment comes with the line of the markdown where its words begin. The words are as on the page, without `**` and the like.
+If they changed, the agent gets both the old and the new ones.
+
 ## What you can rely on
 
 - **It doesn't depend on who looks.** The place of a comment depends only on the versions, the stored deltas and where it
